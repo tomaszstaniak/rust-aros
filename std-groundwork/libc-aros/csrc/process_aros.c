@@ -17,8 +17,11 @@
 #include <exec/tasks.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
+#include <sys/types.h>
 
 #include "stream_aros.h"
 
@@ -213,4 +216,30 @@ void rs_proc_exit(void)
             return;
         Delay(10);
     }
+}
+
+/* kill() for Rust. The ids std hands out for its children start at
+ * RS_PROC_FIRST_ID and are the tokens above; any signal becomes a break,
+ * signal 0 only asks whether the child is still there. Other ids go to
+ * posixc. */
+#define RS_PROC_FIRST_ID 0x40000000
+
+int rs_proc_kill(pid_t pid, int sig)
+{
+    if (pid < RS_PROC_FIRST_ID)
+        return kill(pid, sig);
+    const void *token = (const void *)(IPTR)pid;
+    int running = 0;
+    pthread_mutex_lock(&rs_proc_mutex);
+    for (int i = 0; i < RS_PROC_MAX; ++i)
+        if (rs_proc_running[i] == token)
+            running = 1;
+    pthread_mutex_unlock(&rs_proc_mutex);
+    if (!running) {
+        errno = ESRCH;
+        return -1;
+    }
+    if (sig)
+        rs_proc_break(token);
+    return 0;
 }

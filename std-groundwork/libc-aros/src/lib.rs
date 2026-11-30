@@ -466,6 +466,8 @@ extern "C" {
     pub fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
     #[link_name = "rs_execvp"]
     pub fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
+    // Mainline: ids of std's own children are served by process_aros.c.
+    #[cfg_attr(target_abi = "abiv1", link_name = "rs_proc_kill")]
     pub fn kill(pid: pid_t, sig: c_int) -> c_int;
 }
 

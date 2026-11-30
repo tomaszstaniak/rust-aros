@@ -136,6 +136,10 @@ impl Command {
         }
 
         let (ours, theirs) = self.setup_io(default, needs_stdin)?;
+        // Ids start where libc-aros expects them (RS_PROC_FIRST_ID), so that
+        // `libc::kill(child.id())` reaches the child.
+        static NEXT_ID: AtomicU32 = AtomicU32::new(0x4000_0000);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared { outcome: Mutex::new(None), ended: Condvar::new() });
         let thread_shared = shared.clone();
         crate::thread::Builder::new()
@@ -155,7 +159,7 @@ impl Command {
                         key_pointers.as_ptr(),
                         value_pointers.as_ptr(),
                         key_pointers.len(),
-                        Arc::as_ptr(&thread_shared).cast(),
+                        id as usize as *const c_void,
                         &mut status,
                     )
                 };
@@ -167,8 +171,6 @@ impl Command {
                 thread_shared.ended.notify_all();
             })?;
 
-        static NEXT_ID: AtomicU32 = AtomicU32::new(1);
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Ok((Process { id, shared, status: None }, ours))
     }
 
@@ -188,7 +190,7 @@ impl Command {
 ////////////////////////////////////////////////////////////////////////////////
 
 pub struct Process {
-    /// A number of our own. AROS has no process ids that `kill` could take.
+    /// A number of our own, which `libc::kill` of libc-aros understands.
     id: u32,
     shared: Arc<Shared>,
     status: Option<ExitStatus>,
@@ -201,7 +203,7 @@ impl Process {
 
     pub fn kill(&self) -> io::Result<()> {
         if self.status.is_none() {
-            unsafe { rs_proc_break(Arc::as_ptr(&self.shared).cast()) };
+            unsafe { rs_proc_break(self.id as usize as *const c_void) };
         }
         Ok(())
     }
