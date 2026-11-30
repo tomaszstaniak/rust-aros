@@ -92,6 +92,23 @@ fn main() {
     // Manual check of the end of the program while a child still runs:
     // `--leave lines` (a child waiting for input) or `--leave wait`.
     if args.len() > 2 && args[1] == "--leave" {
+        // Threads that are waiting when the program ends: with a time
+        // limit on a condition variable, asleep, or without any limit.
+        if let Some(kind) = args[2].strip_prefix("thread-") {
+            let kind = kind.to_owned();
+            std::thread::spawn(move || {
+                let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
+                let guard = pair.0.lock().unwrap();
+                match kind.as_str() {
+                    "timed" => drop(pair.1.wait_timeout(guard, Duration::from_millis(1500)).unwrap()),
+                    "sleep" => std::thread::sleep(Duration::from_millis(1500)),
+                    _ => drop(pair.1.wait(guard).unwrap()),
+                }
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            println!("thread waiting; leaving");
+            exit(0);
+        }
         let child = match args[2].as_str() {
             "wait" => Command::new("C:Wait").arg("20").stdout(Stdio::null()).spawn(),
             mode => own(mode).args(&args[3..]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn(),
