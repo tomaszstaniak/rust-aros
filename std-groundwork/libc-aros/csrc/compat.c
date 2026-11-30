@@ -268,6 +268,26 @@ static void rs_flock_exit(void) {
 }
 ADD2EXIT(rs_flock_exit, 10);
 
+#ifdef RS_AROS_ABIV1
+/* A thread cancelled inside a condition wait leaves through pthread_exit
+ * with the mutex locked again, as POSIX says, and Rust has no cleanup
+ * handler to release it. pthread cancels every waiting thread when the
+ * program ends, so the second idle worker of a pool then blocked on that
+ * mutex and the program never ended. Release the mutex on cancellation. */
+static void rs_cond_cancelled(void *mutex) { pthread_mutex_unlock(mutex); }
+int rs_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+    pthread_cleanup_push(rs_cond_cancelled, m);
+    int r = pthread_cond_wait(c, m);
+    pthread_cleanup_pop(0);
+    return r;
+}
+int rs_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t) {
+    pthread_cleanup_push(rs_cond_cancelled, m);
+    int r = pthread_cond_timedwait(c, m, t);
+    pthread_cleanup_pop(0);
+    return r;
+}
+#endif
 /* Rust bindings call these dispatchers; C SDK file calls remain untouched. */
 #ifdef RS_AROS_ABIV1
 #include "stream_aros.h"

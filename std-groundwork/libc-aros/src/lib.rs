@@ -490,7 +490,9 @@ extern "C" {
     pub fn pthread_mutex_unlock(m: *mut pthread_mutex_t) -> c_int;
     pub fn pthread_cond_init(c: *mut pthread_cond_t, a: *const pthread_condattr_t) -> c_int;
     pub fn pthread_cond_destroy(c: *mut pthread_cond_t) -> c_int;
+    #[cfg_attr(target_abi = "abiv1", link_name = "rs_cond_wait")]
     pub fn pthread_cond_wait(c: *mut pthread_cond_t, m: *mut pthread_mutex_t) -> c_int;
+    #[cfg_attr(target_abi = "abiv1", link_name = "rs_cond_timedwait")]
     pub fn pthread_cond_timedwait(c: *mut pthread_cond_t, m: *mut pthread_mutex_t, t: *const timespec) -> c_int;
     pub fn pthread_cond_signal(c: *mut pthread_cond_t) -> c_int;
     pub fn pthread_cond_broadcast(c: *mut pthread_cond_t) -> c_int;

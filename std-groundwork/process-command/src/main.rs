@@ -95,16 +95,20 @@ fn main() {
         // Threads that are waiting when the program ends: with a time
         // limit on a condition variable, asleep, or without any limit.
         if let Some(kind) = args[2].strip_prefix("thread-") {
-            let kind = kind.to_owned();
-            std::thread::spawn(move || {
-                let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
-                let guard = pair.0.lock().unwrap();
-                match kind.as_str() {
-                    "timed" => drop(pair.1.wait_timeout(guard, Duration::from_millis(1500)).unwrap()),
-                    "sleep" => std::thread::sleep(Duration::from_millis(1500)),
-                    _ => drop(pair.1.wait(guard).unwrap()),
-                }
-            });
+            // "shared": three threads on one mutex and condition variable,
+            // as the idle workers of a thread pool are.
+            let pair = std::sync::Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new()));
+            for _ in 0..if kind == "shared" { 3 } else { 1 } {
+                let (kind, pair) = (kind.to_owned(), pair.clone());
+                std::thread::spawn(move || {
+                    let guard = pair.0.lock().unwrap();
+                    match kind.as_str() {
+                        "timed" | "shared" => drop(pair.1.wait_timeout(guard, Duration::from_millis(1500)).unwrap()),
+                        "sleep" => std::thread::sleep(Duration::from_millis(1500)),
+                        _ => drop(pair.1.wait(guard).unwrap()),
+                    }
+                });
+            }
             std::thread::sleep(Duration::from_millis(200));
             println!("thread waiting; leaving");
             exit(0);
