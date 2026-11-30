@@ -21,6 +21,12 @@ fn child(mode: &str, rest: &[String]) -> ! {
             io::stdin().read_to_end(&mut input).unwrap();
             io::stdout().write_all(&input).unwrap();
         }
+        "upper" => {
+            // A stand-in for a formatter: the whole input, in capitals.
+            let mut input = Vec::new();
+            io::stdin().read_to_end(&mut input).unwrap();
+            io::stdout().write_all(&input.to_ascii_uppercase()).unwrap();
+        }
         "lines" => {
             // Answers every line at once, as a language server answers a request.
             let mut line = String::new();

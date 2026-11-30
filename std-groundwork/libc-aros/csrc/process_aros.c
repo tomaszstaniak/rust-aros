@@ -47,12 +47,14 @@ static LONG rs_proc_error(void)
 enum { RS_PROC_MAX = 64 };
 static const void *rs_proc_running[RS_PROC_MAX];
 static pthread_mutex_t rs_proc_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* Set at the end of the program: no child is started any more. */
+static int rs_proc_closed;
 
 static int rs_proc_enter(const void *token)
 {
     int slot = -1;
     pthread_mutex_lock(&rs_proc_mutex);
-    for (int i = 0; i < RS_PROC_MAX && slot < 0; ++i) {
+    for (int i = 0; i < RS_PROC_MAX && slot < 0 && !rs_proc_closed; ++i) {
         if (!rs_proc_running[i]) {
             rs_proc_running[i] = token;
             slot = i;
@@ -205,6 +207,7 @@ void rs_proc_exit(void)
     for (;;) {
         int running = 0;
         pthread_mutex_lock(&rs_proc_mutex);
+        rs_proc_closed = 1;
         for (int i = 0; i < RS_PROC_MAX; ++i) {
             if (rs_proc_running[i]) {
                 running = 1;

@@ -313,10 +313,36 @@ static struct MsgPort *rs_stream_owner(void)
     return rs_stream_port;
 }
 
-static SIPTR rs_call(LONG action, IPTR end, const void *bytes, SIPTR size, SIPTR flag, LONG *second)
+/* Calls from the threads of the program. Once the program is ending they
+ * no longer reach the owner: a read is an end of file, a write is taken
+ * and dropped. rs_stream_exit waits for the calls already inside. */
+static pthread_mutex_t rs_call_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int rs_call_closed;
+static int rs_calls_inside;
+
+static SIPTR rs_owner_call(LONG action, IPTR end, const void *bytes, SIPTR size, SIPTR flag, LONG *second)
 {
     SIPTR result = DoPkt(rs_stream_port, action, end, (IPTR)bytes, size, flag, 0);
     *second = IoErr();
+    return result;
+}
+
+static SIPTR rs_call(LONG action, IPTR end, const void *bytes, SIPTR size, SIPTR flag, LONG *second)
+{
+    pthread_mutex_lock(&rs_call_mutex);
+    const int closed = rs_call_closed || !rs_stream_port;
+    if (!closed)
+        ++rs_calls_inside;
+    pthread_mutex_unlock(&rs_call_mutex);
+    if (closed) {
+        *second = RS_ST_BAD;
+        return action == RS_ST_READ ? 0 : action == RS_ST_WRITE ? size
+             : action == RS_ST_CLOSE ? DOSTRUE : -1;
+    }
+    SIPTR result = rs_owner_call(action, end, bytes, size, flag, second);
+    pthread_mutex_lock(&rs_call_mutex);
+    --rs_calls_inside;
+    pthread_mutex_unlock(&rs_call_mutex);
     return result;
 }
 
@@ -423,12 +449,24 @@ static void rs_stream_exit(void)
     /* Children hold handles on the owner and their threads run our code:
      * end their streams, wait for them, and only then stop the owner. */
     LONG second;
-    if (rs_stream_port)
-        rs_call(RS_ST_SHUT, 0, NULL, 0, 0, &second);
-    rs_proc_exit();
-    if (rs_stream_port) {
-        rs_call(RS_ST_STOP, 0, NULL, 0, 0, &second);
-        rs_stream_port = NULL;
+    pthread_mutex_lock(&rs_call_mutex);
+    rs_call_closed = 1;
+    pthread_mutex_unlock(&rs_call_mutex);
+    if (!rs_stream_port) {
+        rs_proc_exit();
+        return;
     }
+    rs_owner_call(RS_ST_SHUT, 0, NULL, 0, 0, &second);
+    rs_proc_exit();
+    for (;;) {
+        pthread_mutex_lock(&rs_call_mutex);
+        const int inside = rs_calls_inside;
+        pthread_mutex_unlock(&rs_call_mutex);
+        if (!inside)
+            break;
+        Delay(2);
+    }
+    rs_owner_call(RS_ST_STOP, 0, NULL, 0, 0, &second);
+    rs_stream_port = NULL;
 }
 ADD2EXIT(rs_stream_exit, 5);
