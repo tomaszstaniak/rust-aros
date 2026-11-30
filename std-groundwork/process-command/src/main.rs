@@ -83,6 +83,16 @@ fn main() {
         command.arg("--child").arg(mode);
         command
     };
+    // Manual check of the end of the program while a child still runs:
+    // `--leave lines` (a child waiting for input) or `--leave wait`.
+    if args.len() > 2 && args[1] == "--leave" {
+        let child = match args[2].as_str() {
+            "wait" => Command::new("C:Wait").arg("20").stdout(Stdio::null()).spawn(),
+            mode => own(mode).args(&args[3..]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn(),
+        };
+        println!("child started: {}; leaving", child.is_ok());
+        exit(0);
+    }
     let mut report = Report { failed: 0 };
 
     report.check("output of a system command", (|| {

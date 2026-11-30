@@ -130,8 +130,27 @@ static struct rs_pipe *rs_pipe_of(IPTR end, int side)
     return pipe->used && pipe->open[side] ? pipe : NULL;
 }
 
+/* Set when the program ends. A child still running then sees a plain end
+ * of file on its input and has its output taken and dropped, as NIL: would:
+ * an error here makes many programs stop with a requester. */
+static int rs_draining;
+
+static void rs_drain(struct rs_pipe *pipe)
+{
+    struct DosPacket *packet;
+    while ((packet = rs_first(&pipe->readers)))
+        rs_finish(packet, 0, 0);
+    while ((packet = rs_first(&pipe->writers)))
+        rs_finish(packet, packet->dp_Arg3, 0);
+    pipe->size = 0;
+}
+
 static void rs_owner_read(struct DosPacket *packet, int local)
 {
+    if (rs_draining) {
+        ReplyPkt(packet, 0, 0);
+        return;
+    }
     struct rs_pipe *pipe = rs_pipe_of(packet->dp_Arg1, 0);
     if (!pipe || packet->dp_Arg3 < 0) {
         ReplyPkt(packet, -1, local ? RS_ST_BAD : ERROR_OBJECT_WRONG_TYPE);
@@ -147,6 +166,10 @@ static void rs_owner_read(struct DosPacket *packet, int local)
 
 static void rs_owner_write(struct DosPacket *packet, int local)
 {
+    if (rs_draining) {
+        ReplyPkt(packet, packet->dp_Arg3 < 0 ? 0 : packet->dp_Arg3, 0);
+        return;
+    }
     struct rs_pipe *pipe = rs_pipe_of(packet->dp_Arg1, 1);
     if (!pipe || packet->dp_Arg3 < 0) {
         ReplyPkt(packet, -1, local ? RS_ST_BAD : ERROR_OBJECT_WRONG_TYPE);
@@ -175,6 +198,10 @@ static void rs_owner_write(struct DosPacket *packet, int local)
 
 static void rs_owner_create(struct DosPacket *packet)
 {
+    if (rs_draining) {
+        ReplyPkt(packet, -1, RS_ST_BAD);
+        return;
+    }
     for (int i = 0; i < RS_ST_PIPES; ++i) {
         struct rs_pipe *pipe = &rs_pipes[i];
         if (pipe->used)
@@ -225,6 +252,10 @@ static void rs_owner(void)
                 ReplyPkt(packet, DOSTRUE, 0);
                 break;
             case RS_ST_CLOSE:
+                if (rs_draining) {
+                    ReplyPkt(packet, DOSTRUE, 0);
+                    break;
+                }
                 if (end < RS_ST_PIPES * 2 && rs_pipes[end >> 1].used && rs_pipes[end >> 1].open[end & 1]) {
                     rs_pipes[end >> 1].open[end & 1] = 0;
                     ReplyPkt(packet, DOSTRUE, 0);
@@ -238,16 +269,20 @@ static void rs_owner(void)
                 break;
             case RS_ST_SHUT:
             case RS_ST_STOP:
-                /* Every reader gets its end of file, every writer an error. */
-                for (int i = 0; i < RS_ST_PIPES; ++i) {
-                    if (rs_pipes[i].used) {
-                        rs_pipes[i].open[0] = rs_pipes[i].open[1] = 0;
-                        rs_pump(&rs_pipes[i]);
-                    }
-                }
+                rs_draining = 1;
+                for (int i = 0; i < RS_ST_PIPES; ++i)
+                    if (rs_pipes[i].used)
+                        rs_drain(&rs_pipes[i]);
                 if (packet->dp_Type == RS_ST_SHUT) {
                     ReplyPkt(packet, DOSTRUE, 0);
                     break;
+                }
+                for (int i = 0; i < RS_ST_PIPES; ++i) {
+                    if (rs_pipes[i].used) {
+                        FreeVec(rs_pipes[i].bytes);
+                        rs_pipes[i].bytes = NULL;
+                        rs_pipes[i].used = 0;
+                    }
                 }
                 /* No task switch between the reply and the end of this
                  * process, so the caller may let the program be unloaded. */
