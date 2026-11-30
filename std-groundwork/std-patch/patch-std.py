@@ -116,6 +116,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _ro = open(os.path.join(HERE, "read_output_aros.rs")).read()
 edit("sys/process/unix/common.rs", lambda s: s.replace("pub fn read_output(\n    out: ChildPipe,", _ro + "pub fn read_output(\n    out: ChildPipe,", 1))
 
+# 9e2. Mainline (ABIv1): posixc's vfork cannot be used, so Command runs through
+#      the shell on a thread of its own (source kept beside this script, C
+#      side in libc-aros/csrc/process_aros.c). ABIv11 keeps the vfork path.
+import shutil
+shutil.copyfile(os.path.join(HERE, "process_aros.rs"), os.path.join(STD, "sys/process/unix/aros.rs"))
+edit("sys/process/unix/mod.rs", lambda s: add_after(s, 'cfg_select! {\n',
+     '    all(target_os = "aros", target_abi = "abiv1") => {\n        mod aros;\n        use aros as imp;\n    }\n'))
+
 # 9f. pthread_condattr_setclock does not exist on AROS. std asserts on its
 #     result and then computes condvar deadlines against the clock it thinks
 #     it selected, so claiming success makes every timed wait use a monotonic

@@ -69,6 +69,7 @@ stays reviewable:
 | null device | `NIL:` |
 | `read_output` | thread per pipe instead of `poll` on non-blocking pipes |
 | `process_group` | `pid_t` is 64-bit on AROS |
+| `Command` on mainline (ABIv1) | runs through the shell on a thread of its own instead of `vfork` (`process_aros.rs`, `libc-aros/csrc/process_aros.c`); pipes are our own and answer a read with what is there (`stream_aros.c`). `kill` sends Ctrl-C; `env_clear`, `uid`/`gid`, `pre_exec` have no effect. Checked by `process-command/` |
 | `PathBuf::push` | no `/` after a volume or assign (`RAM:` + `x` is `RAM:x`; `RAM:/x` is RAM:'s parent), and a pushed `Work:x` replaces the base |
 | condvar clock | AROS joins the platforms that cannot `pthread_condattr_setclock`, so deadlines use `CLOCK_REALTIME` |
 | `env::home_dir` | `HOME` only; no `getpwuid_r` fallback. A deliberate limit of this port: posixc's user database lookup from a pthread worker leads to a use-after-free in mainline's C runtime at program exit (nightly 20261031) |

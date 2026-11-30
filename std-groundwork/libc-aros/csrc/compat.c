@@ -269,9 +269,15 @@ static void rs_flock_exit(void) {
 ADD2EXIT(rs_flock_exit, 10);
 
 /* Rust bindings call these dispatchers; C SDK file calls remain untouched. */
-int rs_fd_close(int fd) { if (rs_socket_tagged(fd)) return rs_closesocket(fd); rs_flock_close(fd); RS_FS(int, -1, close(fd)); }
-long rs_fd_read(int fd, void *b, size_t n) { return rs_socket_tagged(fd) ? rs_recv(fd, b, n, 0) : read(fd, b, n); }
-long rs_fd_write(int fd, const void *b, size_t n) { return rs_socket_tagged(fd) ? rs_send(fd, b, n, 0) : write(fd, b, n); }
+#ifdef RS_AROS_ABIV1
+#include "stream_aros.h"
+#define RS_STREAM(fd, call) do { if (rs_stream_tagged(fd)) return (call); } while (0)
+#else
+#define RS_STREAM(fd, call) do { } while (0)
+#endif
+int rs_fd_close(int fd) { RS_STREAM(fd, rs_stream_close(fd)); if (rs_socket_tagged(fd)) return rs_closesocket(fd); rs_flock_close(fd); RS_FS(int, -1, close(fd)); }
+long rs_fd_read(int fd, void *b, size_t n) { RS_STREAM(fd, rs_stream_read(fd, b, n)); return rs_socket_tagged(fd) ? rs_recv(fd, b, n, 0) : read(fd, b, n); }
+long rs_fd_write(int fd, const void *b, size_t n) { RS_STREAM(fd, rs_stream_write(fd, b, n)); return rs_socket_tagged(fd) ? rs_send(fd, b, n, 0) : write(fd, b, n); }
 /* Descriptor-based geometry, also from worker threads. Public packet layout:
  * AROS PR #1763, head 4fd9618699101fa6425146d7d0c0eb7767fe23cf,
  * compiler/include/dos/consoleinfo.h (version 1, still proposed upstream).
@@ -336,6 +342,14 @@ static int rs_console_size(int fd, struct winsize *ws) {
 }
 
 int rs_fd_ioctl(int fd, unsigned long request, ...) {
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) {
+        if ((uint32_t)request == (uint32_t)FIOCLEX || (uint32_t)request == (uint32_t)FIONCLEX) return 0;
+        if ((uint32_t)request != (uint32_t)FIONBIO) { errno = ENOTTY; return -1; }
+        va_list sp; va_start(sp, request); int *on = va_arg(sp, int *); va_end(sp);
+        rs_stream_set_nonblock(fd, *on); return 0;
+    }
+#endif
     if ((uint32_t)request == (uint32_t)FIOCLEX || (uint32_t)request == (uint32_t)FIONCLEX) {
         int flags = (uint32_t)request == (uint32_t)FIOCLEX ? FD_CLOEXEC : 0;
         if (!rs_socket_tagged(fd)) { RS_FS(int, -1, fcntl(fd, F_SETFD, flags)); }
@@ -362,6 +376,16 @@ int rs_fd_fcntl(int fd, int cmd, ...) {
     if (cmd != F_GETFD && cmd != F_GETFL) {
         va_list ap; va_start(ap, cmd); arg = va_arg(ap, int); va_end(ap);
     }
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) {
+        switch (cmd) {
+        case F_GETFD: case F_SETFD: return 0;
+        case F_GETFL: return ((fd & 1) ? O_WRONLY : O_RDONLY) | (rs_stream_get_nonblock(fd) ? O_NONBLOCK : 0);
+        case F_SETFL: rs_stream_set_nonblock(fd, !!(arg & O_NONBLOCK)); return 0;
+        default: errno = ENOTSUP; return -1;
+        }
+    }
+#endif
     if (!rs_socket_tagged(fd)) {
         if (cmd == F_GETFD || cmd == F_GETFL) { RS_FS(int, -1, fcntl(fd, cmd)); }
         RS_FS(int, -1, fcntl(fd, cmd, arg));
@@ -382,10 +406,12 @@ int rs_fd_fcntl(int fd, int cmd, ...) {
     }
 }
 int rs_fd_dup(int fd) {
+    RS_STREAM(fd, (errno = ENOTSUP, -1));
     if (!rs_socket_tagged(fd)) { RS_FS(int, -1, dup(fd)); }
     errno = ENOTSUP; return -1;
 }
 int rs_fd_dup2(int fd, int target) {
+    RS_STREAM(fd, (errno = ENOTSUP, -1));
     if (!rs_socket_tagged(fd) && !rs_socket_tagged(target)) { RS_FS(int, -1, dup2(fd, target)); }
     errno = ENOTSUP; return -1;
 }
@@ -650,6 +676,12 @@ long readv(int fd, const struct iovec *v, int n) {
 }
 
 long rs_fd_readv(int fd, const struct iovec *v, int n) {
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) {
+        for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_stream_read(fd, v[i].iov_base, v[i].iov_len);
+        return 0;
+    }
+#endif
     if (!rs_socket_tagged(fd)) return readv(fd, v, n);
     if (n < 0) { errno = EINVAL; return -1; }
     for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_recv(fd, v[i].iov_base, v[i].iov_len, 0);
@@ -666,6 +698,12 @@ static long rs_file_writev(int fd, const struct iovec *v, int n) {
 #define writev rs_file_writev
 #endif
 long rs_fd_writev(int fd, const struct iovec *v, int n) {
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) {
+        for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_stream_write(fd, v[i].iov_base, v[i].iov_len);
+        return 0;
+    }
+#endif
     if (!rs_socket_tagged(fd)) return writev(fd, (const struct iovec *)v, n);
     if (n < 0) { errno = EINVAL; return -1; }
     for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_send(fd, v[i].iov_base, v[i].iov_len, 0);
@@ -721,7 +759,16 @@ int rs_fs_access(const char *path, int mode) { RS_FS(int, -1, access(path, mode)
 #endif
 DIR *rs_fs_opendir(const char *p) { RS_FS(DIR *, NULL, opendir(p)); }
 int rs_fs_closedir(DIR *d) { RS_FS(int, -1, closedir(d)); }
+#ifdef RS_AROS_ABIV1
+/* Mainline: pipes of our own, which answer a read with what is there. */
+int rs_fs_pipe(int p[2]) { return rs_stream_pipe(p); }
+#else
 int rs_fs_pipe(int p[2]) { RS_FS(int, -1, pipe(p)); }
+#endif
+#ifdef RS_AROS_ABIV1
+/* The DOS handle of a descriptor, for process_aros.c. */
+int rs_fs_handle(int fd, long *handle) { RS_FS(int, -1, __get_default_file(fd, handle)); }
+#endif
 int rs_fs_chown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, chown(p,u,g)); }
 int rs_fs_lchown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, lchown(p,u,g)); }
 int rs_fs_chmod(const char *p, mode_t m) { RS_FS(int, -1, chmod(p,m)); }

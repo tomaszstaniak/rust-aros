@@ -28,6 +28,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
         sources.push(csrc.join("unwind_none.c"));
     }
+    // std::process on mainline runs commands through the shell; see the file.
+    if v1 { sources.extend([csrc.join("process_aros.c"), csrc.join("stream_aros.c")]); }
     let vendor = csrc.join("vendor/jitterentropy");
     if !v1 {
         sources.extend([csrc.join("entropy.c"), csrc.join("jent_adapter.c")]);
