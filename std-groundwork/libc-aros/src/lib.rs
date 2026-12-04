@@ -166,6 +166,13 @@ pub struct DIR {
     _opaque: [u8; 0],
 }
 
+/// stdio stream. Only handled through pointers (bindings such as libpng-sys
+/// name it in function signatures); its layout is the C library's own.
+#[repr(C)]
+pub struct FILE {
+    _opaque: [u8; 0],
+}
+
 // Mainline grew struct pthread_attr from 32 to 168 bytes on 2026-10-30
 // (aros-development-team/AROS ddd41377d3, CPU affinity: int affinityset and
 // a 1024-bit cpu_set_t). pthread_attr_init() clears the whole structure, so a
