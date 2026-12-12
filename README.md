@@ -1,57 +1,41 @@
 # Rust for AROS
 
-Updated 2026-11-04: shared Rust/std work for x86_64 ABIv1, x86_64 ABIv11
-and AArch64 ABIv1 is now consolidated on main, including the libc ABI fixes
-and HOME-only home_dir used by [Helix aros3](https://github.com/tomaszstaniak/aros-helix/releases/tag/aros3).
-See [current status and limitations](docs/current-state.md) and the
-[build and acceptance procedure](acceptance/README.md).
-
-QEMU results exist for both CPU families; physical Raspberry Pi acceptance
-remains open. The separate stock-compiler/mainline integration is included
-as an explicitly runtime-UNTESTED profile, not a replacement for the
-application toolchain. Source availability is not native qualification of
-every profile or reproducibility of the older installed v11 sysroot.
-
-Write AROS programs in Rust. This package contains everything needed to build
-a Rust program on a PC or Mac and run it on AROS x86_64: a target definition,
-a small runtime crate, a project template, a graphical example, and a helper
-that deploys straight into a running AROS machine.
+Write AROS programs in Rust. This repository contains what is needed to build
+a Rust program on a PC or Mac and run it on AROS: target definitions, a small
+runtime crate, a project template, a graphical example, a patched `std`, and a
+helper that deploys straight into AROS running in QEMU.
 
 ![The plasma example running on AROS](screenshot.png)
 
 **Two ways to use it.** The `no_std` path (the runtime crate, template and
-example below) is the stable one: `core` and `alloc`, `no_std` crates from
+example below) is the simpler one: `core` and `alloc`, `no_std` crates from
 crates.io, and the AROS API through `extern "C"`.
 
-There is also an **experimental `std`**: with the `aros-nightly` toolchain that
-`std-groundwork/std-patch/make-std-toolchain.sh` creates, an ordinary Rust
-program — `std::fs`, `std::thread`, `std::net`, `std::process`, `HashMap` — and
-crates such as `serde`, `serde_json` and `anyhow` straight from crates.io
-build and run on AROS. **ripgrep 14.1.1 builds and searches AROS directories with it**, and tokio's
-runtime, tasks, channels and timers work (async networking does not: `mio`
-has no AROS selector). See `std-groundwork/realworld/`. Known gaps — bare
-program names in `Command`, version-specific randomness backends, `poll` on sockets
-only, emulated `mmap` — are listed in `std-groundwork/std-patch/README.md`. See *Limitations* below before you
+The **`std` path** uses a toolchain that
+`std-groundwork/std-patch/make-std-toolchain.sh` creates. With it an ordinary
+Rust program (`std::fs`, `std::thread`, `std::net`, `std::process`,
+`HashMap`) and crates such as `serde`, `serde_json`, `anyhow`, ripgrep and
+tokio build for AROS. Known gaps are listed in
+`std-groundwork/std-patch/README.md`; read *Limitations* below before you
 plan a project around either path.
 
-## What is known to work
+## Targets
 
-Verified on AROS One 1.3 (x86_64) under QEMU:
+| Target | Target definition |
+|---|---|
+| AROS x86_64 ABIv11 | `x86_64-aros.json`, written by `setup.sh` from `x86_64-aros.json.in` |
+| AROS x86_64 ABIv1 (mainline) | `x86_64-aros.json` from `setup.sh` with a mainline SDK (`no_std`); `profiles/x86_64-v1-pc.json` (`std` as a unix target) |
+| AROS Raspberry Pi AArch64 ABIv1 | `profiles/aarch64-v1-raspi-unix.json` (std as a unix target); `profiles/aarch64-v1-raspi.json` |
 
-* `core` and `alloc` — iterators, `core::fmt`, `Vec`, `String`, `BTreeMap`
-* crates from crates.io that support `no_std` — tested with `libm` and
-  `hashbrown`
-* floating point and 128-bit arithmetic, including the division behind
-  decimal formatting
-* calling the AROS API directly: `PutStr`, `Delay`, `AllocMem`/`FreeMem`
-* calling the C library from the SDK, including varargs functions
-* SDL2: the included example opens a window and animates a 320x200 plasma at
-  **226 fps** inside emulation, without hardware acceleration
+The compiler, the SDK and the linker named in a target definition must come
+from the same AROS build; `TARGET-NOTES.md` explains why and what differs
+between the SDKs.
 
 ## Requirements
 
-* An AROS x86_64 SDK and cross toolchain (`x86_64-aros-gcc`).
-* The tested Rust nightly with the sources:
+* An AROS SDK and cross toolchain for the target (`x86_64-aros-gcc`, or
+  `aarch64-aros-clang` for the Raspberry Pi).
+* The pinned Rust nightly with the sources:
   `rustup toolchain install nightly-2026-09-01 --profile minimal --component rust-src`
   Nightly is required because custom target files and `-Z build-std` are not
   stable features.
@@ -125,7 +109,11 @@ never reaches QEMU's serial file, so neither is a usable channel.
 | `template/` | A minimal project to copy for your own program. |
 | `examples/plasma/` | A graphical SDL2 example. |
 | `tools/aros-qemu-run.py` | `cargo run` helper for a QEMU-hosted AROS. |
-| `std-groundwork/` | Work towards a real `std`: `libc` bindings and their tests. |
+| `profiles/` | Target definitions for x86_64 ABIv1 and the Raspberry Pi. |
+| `std-groundwork/` | The patched `std` (`std-patch/`), the AROS `libc` crate (`libc-aros/`) and their test programs. |
+| `patches/` | Patches that let common crates (mio, socket2, getrandom, tempfile, ...) build for AROS. |
+| `ports/` | AROS parts of larger consumers: async networking, mmap, a language server. |
+| `acceptance/`, `tools/` | Builders for the C, no_std and std test programs of each profile (`acceptance/README.md`). |
 
 ## Writing a program
 
@@ -157,9 +145,8 @@ buf[0] = 42;
 
 ## Limitations
 
-* **`std` is experimental.** Existing evidence covers the examples, ripgrep
-  and Tokio's runtime/timers, not every API or crate. Async networking remains
-  open. See `docs/current-state.md` for platform scope and fresh checks.
+* **`std` is experimental.** Not every API or crate works; the gaps are listed
+  in `std-groundwork/std-patch/README.md`.
 * **Nightly only**, and nightly moves; a future release may need the target
   file adjusted.
 * **Safety stops at the API boundary.** Calls into AROS are `unsafe` FFI like
@@ -178,27 +165,18 @@ buf[0] = 42;
 ## `std` — experimental, but working
 
 `std-groundwork/` contains a patched `std` for AROS and the `libc` crate it
-stands on. With the `aros-nightly` toolchain that `std-patch/make-std-toolchain.sh`
+stands on. With the toolchain that `std-patch/make-std-toolchain.sh`
 creates, an ordinary Rust program — `std::fs`, `std::thread`, `std::net`,
 `std::process`, `HashMap`, and crates such as `serde` and `anyhow` straight
 from crates.io — builds and runs on AROS. See `std-groundwork/std-patch/README.md`
 for setup and the list of known gaps. The `no_std` path described above
 remains the simpler, more robust option for now.
 
-## What is next
-
-Current renewal work prioritizes x86_64 ABIv11, with ABIv1 next and hosted
-arm64 Macaros in scope. See `docs/current-state.md` for completed entropy and
-Limpet presentation checks and their platform limits. Next application-facing
-work includes terminal input, process/pipe behaviour for language servers and
-async networking driven by pinned real consumers. Zed is the reference workload;
-a complete Zed port is not delivered by these building blocks.
-
 ## Prior art and credit
 
 James Knipping ported the Zed editor and the ferail file manager to **AROS
 aarch64**, which is what showed that Rust on AROS was possible at all; those
-run under Macaros, AROS hosted on Apple Silicon. His Rust PAL is public at
+ran under AROS hosted on Apple Silicon. His Rust PAL is public at
 [jonx/rust-aros](https://github.com/jonx/rust-aros). The original x86_64
 package was developed independently; the common sysroot now imports his ARM
 implementation with explicit CPU, ABI and SDK profiles.
