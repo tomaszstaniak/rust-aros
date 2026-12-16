@@ -42,6 +42,9 @@ between the SDKs.
 
 ## Quick start
 
+This builds the `no_std` template for x86_64. For `std` and for the
+Raspberry Pi, see `docs/profiles.md` and `std-groundwork/std-patch/README.md`.
+
 ```sh
 ./setup.sh                    # finds your toolchain, writes x86_64-aros.json
 cd template
@@ -70,7 +73,7 @@ start the program for you:
 
 ```sh
 cd examples/plasma
-cargo +nightly run --release
+cargo +nightly-2026-09-01 run --release
 ```
 
 This uses `tools/aros-qemu-run.py`, which publishes the binary on a small ISO,
@@ -93,10 +96,10 @@ drive id and the volume name can be overridden with environment variables;
 see the top of the script. It needs nothing but Python 3 and an ISO builder
 (`hdiutil`, `xorriso`, `genisoimage` or `mkisofs`).
 
-The result comes back as a screenshot rather than as text: AROS gives no way
-to send output back to the host. Writing to a QEMU vvfat drive from inside the
-guest looks like it works and silently produces a corrupt file, and `SER:`
-never reaches QEMU's serial file, so neither is a usable channel.
+The helper brings back a screenshot of the guest, not the program's text
+output. For text, have the program write to a disk image you read after QEMU
+stops. Do not write to a QEMU vvfat drive from inside the guest: it
+looks like it works and produces a corrupt file.
 
 ## What is in the box
 
@@ -109,7 +112,7 @@ never reaches QEMU's serial file, so neither is a usable channel.
 | `template/` | A minimal project to copy for your own program. |
 | `examples/plasma/` | A graphical SDL2 example. |
 | `tools/aros-qemu-run.py` | `cargo run` helper for a QEMU-hosted AROS. |
-| `profiles/` | Target definitions for x86_64 ABIv1 and the Raspberry Pi. |
+| `profiles/` | Target definitions for x86_64 ABIv1 and the Raspberry Pi (`docs/profiles.md`). |
 | `std-groundwork/` | The patched `std` (`std-patch/`), the AROS `libc` crate (`libc-aros/`) and their test programs. |
 | `patches/` | Patches that let common crates (mio, socket2, getrandom, tempfile, ...) build for AROS. |
 | `ports/` | AROS parts of larger consumers: async networking, mmap, a language server. |
