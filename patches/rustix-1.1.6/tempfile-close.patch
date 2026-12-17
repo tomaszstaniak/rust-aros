@@ -1,0 +1,31 @@
+diff --git a/src/file/mod.rs b/src/file/mod.rs
+index d2b5ec2..a27fcc1 100644
+--- a/src/file/mod.rs
++++ b/src/file/mod.rs
+@@ -495,7 +495,11 @@ impl AsRef<OsStr> for TempPath {
+ /// [`std::process::exit()`]: http://doc.rust-lang.org/std/process/fn.exit.html
+ /// [`lazy_static`]: https://github.com/rust-lang-nursery/lazy-static.rs/issues/62
+ pub struct NamedTempFile<F = File> {
++    // AROS refuses to unlink an open file. Fields drop in declaration order.
++    #[cfg(target_os = "aros")]
++    file: F,
+     path: TempPath,
++    #[cfg(not(target_os = "aros"))]
+     file: F,
+ }
+ 
+@@ -725,7 +729,14 @@ impl<F> NamedTempFile<F> {
+     /// # Ok::<(), std::io::Error>(())
+     /// ```
+     pub fn close(self) -> io::Result<()> {
++        #[cfg(not(target_os = "aros"))]
+         let NamedTempFile { path, .. } = self;
++        #[cfg(target_os = "aros")]
++        let path = {
++            let NamedTempFile { path, file } = self;
++            drop(file);
++            path
++        };
+         path.close()
+     }
+ 

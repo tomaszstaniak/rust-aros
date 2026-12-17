@@ -1,0 +1,351 @@
+diff --git a/src/backend/aros/mod.rs b/src/backend/aros/mod.rs
+new file mode 100644
+index 0000000..b02aab3
+--- /dev/null
++++ b/src/backend/aros/mod.rs
+@@ -0,0 +1,108 @@
++//! AROS uses the libc-aros descriptor wrappers and task-local errno.
++#[cfg(not(feature = "std"))]
++compile_error!("The AROS backend requires std");
++
++pub(crate) use libc as c;
++pub(crate) mod fd {
++    pub use std::os::fd::*;
++}
++
++pub(crate) mod io {
++    pub(crate) mod errno {
++        /// An AROS C library error number.
++        #[repr(transparent)]
++        #[derive(Eq, PartialEq, Hash, Copy, Clone)]
++        pub struct Errno(i32);
++
++        impl Errno {
++            /// Extract the OS error code when available.
++            pub fn from_io_error(err: &std::io::Error) -> Option<Self> {
++                err.raw_os_error().filter(|n| *n != 0).map(Self)
++            }
++            /// Return the underlying OS error code.
++            pub const fn raw_os_error(self) -> i32 {
++                self.0
++            }
++            /// Wrap an OS error code.
++            pub const fn from_raw_os_error(code: i32) -> Self {
++                Self(code)
++            }
++            pub(crate) fn last_os_error() -> Self {
++                // SAFETY: libc-aros selects the current task's errno for this ABI.
++                Self(unsafe { *libc::__errno() })
++            }
++        }
++
++        macro_rules! errors {
++            ($($name:ident => $code:ident),* $(,)?) => {
++                impl Errno {
++                    $(#[doc = stringify!($code)]
++                    pub const $name: Self = Self(libc::$code);)*
++                }
++            };
++        }
++        errors! {
++            ACCESS => EACCES, AGAIN => EAGAIN, BADF => EBADF, EXIST => EEXIST,
++            INTR => EINTR, INVAL => EINVAL, IO => EIO, ISDIR => EISDIR,
++            NOENT => ENOENT, NOMEM => ENOMEM, NOSPC => ENOSPC, NOSYS => ENOSYS,
++            NOTDIR => ENOTDIR, PERM => EPERM, PIPE => EPIPE,
++        }
++    }
++
++    pub(crate) mod syscalls {
++        use crate::io::{Errno, Result};
++        use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
++
++        pub(crate) fn check(n: i32) -> Result<i32> {
++            if n < 0 {
++                Err(Errno::last_os_error())
++            } else {
++                Ok(n)
++            }
++        }
++
++        pub(crate) unsafe fn try_close(fd: RawFd) -> Result<()> {
++            check(unsafe { libc::close(fd) }).map(|_| ())
++        }
++
++        pub(crate) unsafe fn close(fd: RawFd) {
++            let _ = unsafe { try_close(fd) };
++        }
++
++        pub(crate) fn dup(fd: BorrowedFd<'_>) -> Result<OwnedFd> {
++            // SAFETY: a successful dup transfers a fresh descriptor to the caller.
++            let raw = check(unsafe { libc::dup(fd.as_raw_fd()) })?;
++            Ok(unsafe { OwnedFd::from_raw_fd(raw) })
++        }
++
++        pub(crate) fn dup2(fd: BorrowedFd<'_>, new: &mut OwnedFd) -> Result<()> {
++            // SAFETY: the target is exclusively borrowed for the replacement.
++            check(unsafe { libc::dup2(fd.as_raw_fd(), new.as_raw_fd()) }).map(|_| ())
++        }
++
++        pub(crate) unsafe fn read(fd: BorrowedFd<'_>, buf: (*mut u8, usize)) -> Result<usize> {
++            // DOS Read and Write use a signed LONG count.
++            let len = buf.1.min(i32::MAX as usize);
++            // SAFETY: rustix's Buffer provides this writable range.
++            let n = unsafe { libc::read(fd.as_raw_fd(), buf.0.cast(), len) };
++            if n < 0 {
++                Err(Errno::last_os_error())
++            } else if n as usize > len {
++                Err(Errno::IO)
++            } else {
++                Ok(n as usize)
++            }
++        }
++
++        pub(crate) fn write(fd: BorrowedFd<'_>, buf: &[u8]) -> Result<usize> {
++            let len = buf.len().min(i32::MAX as usize);
++            // SAFETY: the input slice stays valid for the call.
++            let n = unsafe { libc::write(fd.as_raw_fd(), buf.as_ptr().cast(), len) };
++            if n < 0 {
++                Err(Errno::last_os_error())
++            } else {
++                Ok(n as usize)
++            }
++        }
++    }
++}
+diff --git a/src/fs/aros.rs b/src/fs/aros.rs
+new file mode 100644
+index 0000000..fcb4769
+--- /dev/null
++++ b/src/fs/aros.rs
+@@ -0,0 +1,32 @@
++//! Filesystem operations available through libc-aros.
++use crate::{backend::io::syscalls::check, fd::AsFd, io, path};
++use std::os::fd::AsRawFd;
++
++/// File metadata. AROS may derive st_ino from the path.
++pub type Stat = libc::stat;
++
++/// Query metadata for an open file descriptor.
++pub fn fstat<Fd: AsFd>(fd: Fd) -> io::Result<Stat> {
++    // SAFETY: all fields in the ABI-specific stat are integer types or padding.
++    let mut stat: Stat = unsafe { core::mem::zeroed() };
++    check(unsafe { libc::fstat(fd.as_fd().as_raw_fd(), &mut stat) })?;
++    Ok(stat)
++}
++
++/// Remove a file name.
++pub fn unlink<P: path::Arg>(path: P) -> io::Result<()> {
++    path.into_with_c_str(|p| {
++        // SAFETY: the path argument owns the C string for this call.
++        check(unsafe { libc::unlink(p.as_ptr()) }).map(|_| ())
++    })
++}
++
++/// Rename a file using the native C library.
++pub fn rename<P: path::Arg, Q: path::Arg>(old_path: P, new_path: Q) -> io::Result<()> {
++    old_path.into_with_c_str(|old| {
++        new_path.into_with_c_str(|new| {
++            // SAFETY: both paths remain live inside the nested callbacks.
++            check(unsafe { libc::rename(old.as_ptr(), new.as_ptr()) }).map(|_| ())
++        })
++    })
++}
+diff --git a/src/io/dup.rs b/src/io/dup.rs
+index 1d1a485..a0ac437 100644
+--- a/src/io/dup.rs
++++ b/src/io/dup.rs
+@@ -5,6 +5,7 @@ use crate::{backend, io};
+ use backend::fd::AsFd;
+ 
+ #[cfg(not(target_os = "wasi"))]
++#[cfg(not(target_os = "aros"))]
+ pub use backend::io::types::DupFlags;
+ 
+ /// `dup(fd)`—Creates a new `OwnedFd` instance that shares the same
+@@ -120,6 +121,7 @@ pub fn dup2<Fd: AsFd>(fd: Fd, new: &mut OwnedFd) -> io::Result<()> {
+     target_os = "wasi"
+ )))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn dup3<Fd: AsFd>(fd: Fd, new: &mut OwnedFd, flags: DupFlags) -> io::Result<()> {
+     backend::io::syscalls::dup3(fd.as_fd(), new, flags)
+ }
+diff --git a/src/io/mod.rs b/src/io/mod.rs
+index a2994d7..0220ac8 100644
+--- a/src/io/mod.rs
++++ b/src/io/mod.rs
+@@ -10,7 +10,9 @@ mod close;
+ mod dup;
+ mod errno;
+ #[cfg(not(windows))]
++#[cfg(not(target_os = "aros"))]
+ mod fcntl;
++#[cfg(not(target_os = "aros"))]
+ mod ioctl;
+ mod read_write;
+ 
+@@ -19,6 +21,8 @@ pub use close::*;
+ pub use dup::*;
+ pub use errno::{retry_on_intr, Errno, Result};
+ #[cfg(not(windows))]
++#[cfg(not(target_os = "aros"))]
+ pub use fcntl::*;
++#[cfg(not(target_os = "aros"))]
+ pub use ioctl::*;
+ pub use read_write::*;
+diff --git a/src/io/read_write.rs b/src/io/read_write.rs
+index 0e09691..05a7a21 100644
+--- a/src/io/read_write.rs
++++ b/src/io/read_write.rs
+@@ -94,6 +94,7 @@ pub fn write<Fd: AsFd>(fd: Fd, buf: &[u8]) -> io::Result<usize> {
+ /// [glibc]: https://sourceware.org/glibc/manual/latest/html_node/I_002fO-Primitives.html#index-pread64
+ #[cfg(not(windows))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn pread<Fd: AsFd, Buf: Buffer<u8>>(
+     fd: Fd,
+     mut buf: Buf,
+@@ -133,6 +134,7 @@ pub fn pread<Fd: AsFd, Buf: Buffer<u8>>(
+ /// [glibc]: https://sourceware.org/glibc/manual/latest/html_node/I_002fO-Primitives.html#index-pwrite64
+ #[cfg(not(windows))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn pwrite<Fd: AsFd>(fd: Fd, buf: &[u8], offset: u64) -> io::Result<usize> {
+     backend::io::syscalls::pwrite(fd.as_fd(), buf, offset)
+ }
+@@ -161,6 +163,7 @@ pub fn pwrite<Fd: AsFd>(fd: Fd, buf: &[u8], offset: u64) -> io::Result<usize> {
+ /// [glibc]: https://sourceware.org/glibc/manual/latest/html_node/Scatter_002dGather.html#index-readv
+ #[cfg(not(any(windows, target_os = "espidf", target_os = "horizon")))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn readv<Fd: AsFd>(fd: Fd, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+     backend::io::syscalls::readv(fd.as_fd(), bufs)
+ }
+@@ -189,6 +192,7 @@ pub fn readv<Fd: AsFd>(fd: Fd, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize>
+ /// [glibc]: https://sourceware.org/glibc/manual/latest/html_node/Scatter_002dGather.html#index-writev
+ #[cfg(not(any(windows, target_os = "espidf", target_os = "horizon")))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn writev<Fd: AsFd>(fd: Fd, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+     backend::io::syscalls::writev(fd.as_fd(), bufs)
+ }
+@@ -224,6 +228,7 @@ pub fn writev<Fd: AsFd>(fd: Fd, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+     target_os = "vita",
+ )))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn preadv<Fd: AsFd>(fd: Fd, bufs: &mut [IoSliceMut<'_>], offset: u64) -> io::Result<usize> {
+     backend::io::syscalls::preadv(fd.as_fd(), bufs, offset)
+ }
+@@ -263,6 +268,7 @@ pub fn preadv<Fd: AsFd>(fd: Fd, bufs: &mut [IoSliceMut<'_>], offset: u64) -> io:
+     target_os = "vita",
+ )))]
+ #[inline]
++#[cfg(not(target_os = "aros"))]
+ pub fn pwritev<Fd: AsFd>(fd: Fd, bufs: &[IoSlice<'_>], offset: u64) -> io::Result<usize> {
+     backend::io::syscalls::pwritev(fd.as_fd(), bufs, offset)
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 51929da..3ed5c2a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -178,6 +178,7 @@ pub(crate) mod bitcast;
+ #[cfg(sanitize_memory)]
+ pub(crate) mod msan;
+ 
++#[cfg(not(target_os = "aros"))]
+ mod types;
+ 
+ // linux_raw: Weak symbols are used by the use-libc-auxv feature for
+@@ -190,10 +191,12 @@ mod types;
+     all(libc, not(any(windows, target_os = "espidf", target_os = "wasi")))
+ ))]
+ #[macro_use]
++#[cfg(not(target_os = "aros"))]
+ mod weak;
+ 
+ // Pick the backend implementation to use.
+-#[cfg_attr(libc, path = "backend/libc/mod.rs")]
++#[cfg_attr(all(libc, not(target_os = "aros")), path = "backend/libc/mod.rs")]
++#[cfg_attr(target_os = "aros", path = "backend/aros/mod.rs")]
+ #[cfg_attr(linux_raw, path = "backend/linux_raw/mod.rs")]
+ mod backend;
+ 
+@@ -222,12 +225,14 @@ pub mod ffi;
+ #[cfg(not(windows))]
+ #[cfg(feature = "fs")]
+ #[cfg_attr(docsrs, doc(cfg(feature = "fs")))]
++#[cfg_attr(target_os = "aros", path = "fs/aros.rs")]
+ pub mod fs;
+ pub mod io;
+ #[cfg(all(linux_kernel, not(target_os = "android")))]
+ #[cfg(feature = "io_uring")]
+ #[cfg_attr(docsrs, doc(cfg(feature = "io_uring")))]
+ pub mod io_uring;
++#[cfg(not(target_os = "aros"))]
+ pub mod ioctl;
+ #[cfg(not(any(
+     windows,
+@@ -297,6 +302,7 @@ pub mod system;
+ #[cfg(not(any(windows, target_os = "horizon", target_os = "vita")))]
+ #[cfg(feature = "termios")]
+ #[cfg_attr(docsrs, doc(cfg(feature = "termios")))]
++#[cfg_attr(target_os = "aros", path = "termios/aros.rs")]
+ pub mod termios;
+ #[cfg(not(windows))]
+ #[cfg(feature = "thread")]
+@@ -376,6 +382,7 @@ mod kernel_sigset;
+     all(bsd, feature = "event"),
+     all(linux_kernel, feature = "net")
+ ))]
++#[cfg(not(target_os = "aros"))]
+ mod pid;
+ #[cfg(any(feature = "process", feature = "thread"))]
+ #[cfg(linux_kernel)]
+@@ -410,6 +417,7 @@ mod signal;
+         )
+     )
+ ))]
++#[cfg(not(target_os = "aros"))]
+ mod timespec;
+ #[cfg(not(any(windows, target_os = "wasi")))]
+ #[cfg(any(
+@@ -429,6 +437,7 @@ mod timespec;
+     ),
+     all(linux_kernel, feature = "net")
+ ))]
++#[cfg(not(target_os = "aros"))]
+ mod ugid;
+ 
+ #[cfg(doc)]
+diff --git a/src/termios/aros.rs b/src/termios/aros.rs
+new file mode 100644
+index 0000000..ce20b9a
+--- /dev/null
++++ b/src/termios/aros.rs
+@@ -0,0 +1,25 @@
++//! Terminal detection and geometry through the AROS console adapter.
++use crate::{backend::io::syscalls::check, fd::AsFd, io};
++use std::os::fd::AsRawFd;
++
++/// Console dimensions in cells and pixels.
++pub type Winsize = libc::winsize;
++
++/// Whether this handle is interactive.
++pub fn isatty<Fd: AsFd>(fd: Fd) -> bool {
++    // SAFETY: the descriptor stays borrowed during the call.
++    unsafe { libc::isatty(fd.as_fd().as_raw_fd()) == 1 }
++}
++
++/// Query the console attached to this descriptor.
++pub fn tcgetwinsize<Fd: AsFd>(fd: Fd) -> io::Result<Winsize> {
++    let mut size = Winsize {
++        ws_row: 0,
++        ws_col: 0,
++        ws_xpixel: 0,
++        ws_ypixel: 0,
++    };
++    // SAFETY: TIOCGWINSZ takes a writable winsize for the duration of ioctl.
++    check(unsafe { libc::ioctl(fd.as_fd().as_raw_fd(), libc::TIOCGWINSZ, &mut size) })?;
++    Ok(size)
++}
