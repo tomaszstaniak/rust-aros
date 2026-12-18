@@ -390,6 +390,15 @@ int rs_fd_ioctl(int fd, unsigned long request, ...) {
         rs_socket_slots[raw].status = O_RDWR | (*(int *)arg ? O_NONBLOCK : 0);
     return rc;
 }
+#ifndef RS_AROS_ABIV1
+/* The ABIv11 C library knows F_DUPFD but answers F_DUPFD_CLOEXEC (std's
+ * File::try_clone) with EINVAL: duplicate, then mark the copy. */
+static int rs_dupfd_cloexec(int fd, int min) {
+    int copy = fcntl(fd, F_DUPFD, min);
+    if (copy >= 0 && fcntl(copy, F_SETFD, FD_CLOEXEC) < 0) { int e = errno; close(copy); errno = e; return -1; }
+    return copy;
+}
+#endif
 int rs_fd_fcntl(int fd, int cmd, ...) {
     if (cmd < F_DUPFD || cmd > F_SETFL) { errno = EINVAL; return -1; }
     int arg = 0;
@@ -408,6 +417,9 @@ int rs_fd_fcntl(int fd, int cmd, ...) {
 #endif
     if (!rs_socket_tagged(fd)) {
         if (cmd == F_GETFD || cmd == F_GETFL) { RS_FS(int, -1, fcntl(fd, cmd)); }
+#ifndef RS_AROS_ABIV1
+        if (cmd == F_DUPFD_CLOEXEC) { RS_FS(int, -1, rs_dupfd_cloexec(fd, arg)); }
+#endif
         RS_FS(int, -1, fcntl(fd, cmd, arg));
     }
     SOCKET_FD(fd);

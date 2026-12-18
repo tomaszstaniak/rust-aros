@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build the isolated x86_64 consumer probe in a fresh directory.
+# Build the isolated consumer probe in a fresh directory: x86_64 ABIv1 (v1),
+# x86_64 ABIv11 (v11) or Raspberry Pi AArch64 ABIv1 (raspi, unix profile).
 set -euo pipefail
-: "${AROS_GCC:?absolute path to x86_64-aros-gcc}" "${AROS_SDK:?absolute SDK path}" "${AROS_RUST_TOOLCHAIN:?rustup toolchain with AROS std sources}"
-if [[ ( $# != 3 && $# != 4 ) || ( $1 != v1 && $1 != v11 ) ]]; then
-    echo "usage: $0 v1|v11 rustix-1.1.6.crate NEW_DIRECTORY [tempfile-3.27.0.crate]" >&2
+: "${AROS_GCC:?absolute path to x86_64-aros-gcc or aarch64-aros-clang}" "${AROS_SDK:?absolute SDK path}" "${AROS_RUST_TOOLCHAIN:?rustup toolchain with AROS std sources}"
+if [[ ( $# != 3 && $# != 4 ) || ( $1 != v1 && $1 != v11 && $1 != raspi ) ]]; then
+    echo "usage: $0 v1|v11|raspi rustix-1.1.6.crate NEW_DIRECTORY [tempfile-3.27.0.crate]" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -43,6 +44,16 @@ if [[ $1 == v1 ]]; then
     jq --arg gcc "$AROS_GCC" --arg s "--sysroot=$AROS_SDK" \
         '.linker=$gcc | .["pre-link-args"]["gnu-cc"]=[$s,"-nix"] | .["late-link-args"]={"gnu-cc":["-lpthread"]}' \
         "$repo/profiles/x86_64-v1-pc.json" >v1.json
+elif [[ $1 == raspi ]]; then
+    # cc-rs and the linker get Clang's --target from the Rust target; its
+    # "abiv1" environment is unknown to Clang, and the SDK driver already
+    # selects the target. The wrapper drops that argument.
+    printf '#!/bin/sh\nfor a do shift; case "$a" in --target=*) ;; *) set -- "$@" "$a" ;; esac; done\nexec "%s" "$@"\n' "$AROS_GCC" >aarch64-cc
+    chmod +x aarch64-cc
+    jq --arg cc "$PWD/aarch64-cc" --arg s "--sysroot=$AROS_SDK" \
+        '.linker=$cc | .["pre-link-args"]["gnu-cc"]=[$s] | .["late-link-args"]={"gnu-cc":["-lpthread"]}' \
+        "$repo/profiles/aarch64-v1-raspi-unix.json" >raspi.json
+    export AROS_AR="${AROS_AR:-${AROS_GCC%clang}ar}"
 else
     sed 's/@AROS_EXTRA_LIBS@//g' "$repo/x86_64-aros.json.in" |
         jq --arg gcc "$AROS_GCC" --arg s "--sysroot=$AROS_SDK" \

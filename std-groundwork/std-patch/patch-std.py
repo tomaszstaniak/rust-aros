@@ -215,3 +215,22 @@ def aros_volume_push(s):
         let need_clear = aros_volume || if cfg!(target_os = "cygwin") {""", 1)
     return s
 edit("path.rs", aros_volume_push)
+
+# 12. remove_dir_all: the modern implementation needs directory descriptors
+#     (openat, fdopendir, unlinkat on a directory fd). Mainline posixc has
+#     them; the ABIv11 C library does not, and libc-aros answers ENOTSUP.
+#     There, use std's path-based fallback, as std does for redox, vita, nto
+#     and the other targets without directory descriptors. It does not follow
+#     a symbolic link given as the path and does not recurse into linked
+#     directories; it re-checks each entry by path, so it is open to a rename
+#     race between the check and the removal, which the descriptor version
+#     closes. AROS has no privilege separation that such a race could cross.
+def remove_dir_fallback_aros(s):
+    anchor = '    target_os = "l4re",\n    miri\n))]\nmod remove_dir_impl {\n    pub use crate::sys::fs::common::remove_dir_all;'
+    assert anchor in s, "remove_dir_impl fallback changed shape"
+    s = s.replace(anchor, anchor.replace('    target_os = "l4re",\n', '    target_os = "l4re",\n    all(target_os = "aros", not(target_abi = "abiv1")),\n'), 1)
+    anchor = '    target_os = "l4re",\n    miri\n)))]\nmod remove_dir_impl {'
+    assert anchor in s, "remove_dir_impl modern cfg changed shape"
+    s = s.replace(anchor, anchor.replace('    target_os = "l4re",\n', '    target_os = "l4re",\n    all(target_os = "aros", not(target_abi = "abiv1")),\n'), 1)
+    return s
+edit("sys/fs/unix.rs", remove_dir_fallback_aros)
