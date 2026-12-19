@@ -75,6 +75,40 @@ fn quote_into(arg: &[u8], line: &mut Vec<u8>) {
     line.push(b'"');
 }
 
+/// A program linked with -nix gets Unix path names from posixc (argv[0], so
+/// current_exe, and getcwd): "/RAM/dir/prog". The shell and DOS Lock() take
+/// AmigaDOS names, "RAM:dir/prog". Converts those forms, as posixc does for
+/// its own calls; a name with a volume or device part is left alone, and so
+/// is everything when the program does not use Unix names.
+fn dos_path(path: &[u8]) -> Vec<u8> {
+    let unix_names = crate::env::current_dir().is_ok_and(|d| d.as_os_str().as_bytes().first() == Some(&b'/'));
+    if !unix_names || path.contains(&b':') {
+        return path.to_vec();
+    }
+    // "." is dropped; ".." is an empty part, which DOS reads as the parent.
+    let mut parts = path
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty() && *c != b".")
+        .map(|c| if c == b".." { &b""[..] } else { c });
+    let mut out = Vec::new();
+    if path.first() == Some(&b'/') {
+        match parts.next() {
+            Some(volume) if !volume.is_empty() => {
+                out.extend_from_slice(volume);
+                out.push(b':');
+            }
+            _ => return path.to_vec(),
+        }
+    }
+    for (i, part) in parts.enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(part);
+    }
+    out
+}
+
 fn c_string(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes)
         .map_err(|_| io::const_error!(ErrorKind::InvalidInput, "nul byte found in provided data"))
@@ -118,13 +152,16 @@ impl Command {
         }
 
         let mut line = Vec::new();
-        quote_into(program.as_bytes(), &mut line);
+        quote_into(&dos_path(program.as_bytes()), &mut line);
         for arg in self.get_args() {
             line.push(b' ');
             quote_into(arg.as_bytes(), &mut line);
         }
         let line = c_string(&line)?;
-        let cwd: Option<CString> = self.get_cwd().map(|dir| dir.to_owned());
+        let cwd = match self.get_current_dir() {
+            Some(dir) => Some(c_string(&dos_path(dir.as_os_str().as_bytes()))?),
+            None => None,
+        };
         let mut keys = Vec::new();
         let mut values = Vec::new();
         for (key, value) in self.get_envs() {
