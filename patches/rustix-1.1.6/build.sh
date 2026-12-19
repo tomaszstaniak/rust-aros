@@ -51,7 +51,7 @@ elif [[ $1 == raspi ]]; then
     printf '#!/bin/sh\nfor a do shift; case "$a" in --target=*) ;; *) set -- "$@" "$a" ;; esac; done\nexec "%s" "$@"\n' "$AROS_GCC" >aarch64-cc
     chmod +x aarch64-cc
     jq --arg cc "$PWD/aarch64-cc" --arg s "--sysroot=$AROS_SDK" \
-        '.linker=$cc | .["pre-link-args"]["gnu-cc"]=[$s] | .["late-link-args"]={"gnu-cc":["-lpthread"]}' \
+        '.linker=$cc | .["pre-link-args"]["gnu-cc"]=[$s,"-nix"] | .["late-link-args"]={"gnu-cc":["-lpthread"]}' \
         "$repo/profiles/aarch64-v1-raspi-unix.json" >raspi.json
     export AROS_AR="${AROS_AR:-${AROS_GCC%clang}ar}"
 else
