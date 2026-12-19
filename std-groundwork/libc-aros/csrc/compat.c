@@ -494,6 +494,11 @@ int fstatat(int fd, const char *p, struct stat *st, int fl)           { ATCHECK(
 int utimensat(int fd, const char *p, const struct timespec ts[2], int fl) { ATCHECK(fd); (void)p;(void)ts;(void)fl; ENOSYS_RET; }
 int futimens(int fd, const struct timespec ts[2])                     { (void)fd;(void)ts; ENOSYS_RET; }
 #ifndef RS_AROS_ABIV1
+/* The ABIv11 SDK declares these only in aros/posixc/stdlib.h, which its
+ * stdlib.h does not include. Undeclared, realpath's pointer result would be
+ * truncated to int. */
+int posix_memalign(void **memptr, size_t alignment, size_t size);
+char *realpath(const char *restrict path, char *restrict resolved);
 DIR *fdopendir(int fd)                                                { (void)fd; errno = ENOTSUP; return NULL; }
 
 /* --- odds and ends std links against ------------------------------------ */
