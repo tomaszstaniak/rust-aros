@@ -394,6 +394,8 @@ int rs_fd_ioctl(int fd, unsigned long request, ...) {
 /* The ABIv11 C library knows F_DUPFD but answers F_DUPFD_CLOEXEC (std's
  * File::try_clone) with EINVAL: duplicate, then mark the copy. */
 static int rs_dupfd_cloexec(int fd, int min) {
+    /* Its F_DUPFD does not reject a negative minimum (POSIX: EINVAL). */
+    if (min < 0) { errno = EINVAL; return -1; }
     int copy = fcntl(fd, F_DUPFD, min);
     if (copy >= 0 && fcntl(copy, F_SETFD, FD_CLOEXEC) < 0) { int e = errno; close(copy); errno = e; return -1; }
     return copy;
