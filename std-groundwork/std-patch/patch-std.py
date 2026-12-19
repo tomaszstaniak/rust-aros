@@ -230,7 +230,9 @@ edit("path.rs", aros_volume_push)
 #     links, so it does not recurse into linked directories. For the path
 #     itself it uses lstat; the ABIv11 C library's lstat follows links, and
 #     libc-aros answers it for the last component (rs_fs_lstat), so a link
-#     given as the path is removed as a link. It re-checks each entry by
+#     given as the path is removed as a link; when the handler's answer
+#     cannot be read, that lstat fails and remove_dir_all stops there rather
+#     than enter what may be a linked directory. It re-checks each entry by
 #     path, so it is open to a rename race between the check and the
 #     removal, which the descriptor version closes. AROS has no privilege
 #     separation that such a race could cross.

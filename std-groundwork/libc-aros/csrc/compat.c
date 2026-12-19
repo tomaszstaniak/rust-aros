@@ -870,28 +870,75 @@ int rs_fs_lstat(const char *p, struct stat *s) { RS_FS(int, -1, lstat(p,s)); }
  * link given as its path as the directory it points to. Ask the handler
  * about the last component alone: lock the parent (DOS resolves links on the
  * way there) and read the name as a link. A file reached through a linked
- * directory is not itself a link. A dangling link is reported too. */
-static ssize_t rs_soft_link_length(const char *p) {
-    const char *name = (const char *)FilePart((STRPTR)p);
-    const char *end = (const char *)PathPart((STRPTR)p);
-    if (!*name || end - p >= 1024) return -1;
-    char parent[1024], target[1024];
-    memcpy(parent, p, end - p);
-    parent[end - p] = 0;
+ * directory is not itself a link. A dangling link is reported too.
+ *
+ * The answer is yes, no or unknown, and unknown is never taken for no:
+ * rs_lstat then fails rather than report what lstat found behind a possible
+ * link, which remove_dir_all would enter. No is:
+ *   - a last component that cannot name a link: none (a volume, a trailing
+ *     slash, "..", which POSIX resolves as well);
+ *   - ReadLink answering 0: a handler without links (FAT, as posixc's
+ *     readlink notes);
+ *   - ReadLink failing with ERROR_OBJECT_WRONG_TYPE (ram-handler on an
+ *     object that is not a link), ERROR_OBJECT_NOT_FOUND (SFS answers that
+ *     for any object that is not a link, filesystemmain.c ACTION_READ_LINK;
+ *     for a name that does not exist it is right as well) or
+ *     ERROR_ACTION_NOT_KNOWN / ERROR_NOT_IMPLEMENTED (no links).
+ * Anything else, including a name that does not convert and a parent that
+ * does not lock, is unknown, with errno set. */
+enum { RS_LINK_UNKNOWN = -1, RS_LINK_NO = 0, RS_LINK_YES = 1 };
+static int rs_soft_link_probe(const char *p, ssize_t *length) {
+    char *dos = rs_dos_name_locked(p);
+    if (!dos) return RS_LINK_UNKNOWN;
+    const char *name = (const char *)FilePart((STRPTR)dos);
+    if (!*name) { free(dos); return RS_LINK_NO; }
+    /* The parent is the name up to the last component, with one separating
+     * '/' dropped ("a/x" -> "a"), except where that '/' is itself a step to
+     * a parent: "/x", "a//x" (from "a/../x"), "RAM:/x" keep it. */
+    size_t plen = (size_t)(name - dos);
+    if (plen >= 2 && dos[plen - 1] == '/' && dos[plen - 2] != '/' && dos[plen - 2] != ':') plen--;
+    char *parent = malloc(plen + 1);
+    if (!parent) { free(dos); errno = ENOMEM; return RS_LINK_UNKNOWN; }
+    memcpy(parent, dos, plen);
+    parent[plen] = 0;
     BPTR dir = Lock((STRPTR)parent, SHARED_LOCK);
-    if (!dir) return -1;
+    LONG ioerr = dir ? 0 : IoErr();
+    free(parent);
+    if (!dir) {
+        free(dos);
+        errno = ioerr == ERROR_OBJECT_NOT_FOUND || ioerr == ERROR_DIR_NOT_FOUND ? ENOENT : EIO;
+        return RS_LINK_UNKNOWN;
+    }
+    char target[1024];
     struct FileLock *fl = BADDR(dir);
     LONG n = ReadLink(fl->fl_Task, dir, (STRPTR)name, (STRPTR)target, sizeof target);
+    ioerr = IoErr();
     UnLock(dir);
-    return n > 0 ? (ssize_t)strnlen(target, sizeof target) : n == -2 ? (ssize_t)sizeof target : -1;
+    free(dos);
+    if (n > 0) { *length = (ssize_t)strnlen(target, sizeof target); return RS_LINK_YES; }
+    if (n == -2) { *length = (ssize_t)sizeof target; return RS_LINK_YES; }
+    if (n == 0) return RS_LINK_NO;
+    if (ioerr == ERROR_OBJECT_WRONG_TYPE || ioerr == ERROR_OBJECT_NOT_FOUND ||
+        ioerr == ERROR_ACTION_NOT_KNOWN || ioerr == ERROR_NOT_IMPLEMENTED)
+        return RS_LINK_NO;
+    errno = EIO;
+    return RS_LINK_UNKNOWN;
 }
 static int rs_lstat(const char *p, struct stat *s) {
     int saved = errno;
     int rc = lstat(p, s);
     int err = errno;
     if (rc < 0 && err != ENOENT) return rc;
-    ssize_t len = rs_soft_link_length(p);
-    if (len < 0) { errno = rc < 0 ? err : saved; return rc; }
+    ssize_t len = 0;
+    switch (rs_soft_link_probe(p, &len)) {
+    case RS_LINK_NO:
+        errno = rc < 0 ? err : saved;
+        return rc;
+    case RS_LINK_UNKNOWN:
+        /* With lstat's ENOENT nothing is reported either way; else fail. */
+        if (rc < 0) errno = err;
+        return -1;
+    }
     if (rc < 0) memset(s, 0, sizeof *s);
     s->st_mode = S_IFLNK | S_IRWXU | S_IRWXG | S_IRWXO;
     s->st_size = len;
