@@ -30,7 +30,7 @@
 
 #include "stream_aros.h"
 
-enum { RS_ST_CREATE = 21001, RS_ST_READ, RS_ST_WRITE, RS_ST_CLOSE, RS_ST_SHUT, RS_ST_STOP };
+enum { RS_ST_CREATE = 21001, RS_ST_READ, RS_ST_WRITE, RS_ST_CLOSE, RS_ST_SHUT, RS_ST_STOP, RS_ST_STATE };
 enum { RS_ST_PIPES = 96, RS_ST_CAPACITY = 32768 };
 /* Second results of our own packets. */
 enum { RS_ST_AGAIN = 1, RS_ST_BROKEN = 2, RS_ST_BAD = 3 };
@@ -267,6 +267,13 @@ static void rs_owner(void)
             case RS_ST_CREATE:
                 rs_owner_create(packet);
                 break;
+            case RS_ST_STATE:
+                /* Whether this end is open, for fstat. */
+                if (end < RS_ST_PIPES * 2 && rs_pipes[end >> 1].used && rs_pipes[end >> 1].open[end & 1])
+                    ReplyPkt(packet, DOSTRUE, 0);
+                else
+                    ReplyPkt(packet, DOSFALSE, RS_ST_BAD);
+                break;
             case RS_ST_SHUT:
             case RS_ST_STOP:
                 rs_draining = 1;
@@ -409,6 +416,16 @@ int rs_stream_close(int fd)
         return -1;
     }
     return 0;
+}
+
+int rs_stream_open(int fd)
+{
+    LONG second;
+    if (rs_call(RS_ST_STATE, fd - RS_STREAM_TAG, NULL, 0, 0, &second) != DOSTRUE) {
+        errno = EBADF;
+        return 0;
+    }
+    return 1;
 }
 
 int rs_stream_get_nonblock(int fd)

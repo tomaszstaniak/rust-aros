@@ -439,6 +439,28 @@ int rs_fd_fcntl(int fd, int cmd, ...) {
     default: errno = ENOTSUP; return -1;
     }
 }
+/* Socket and pipe-end descriptors are ours, not the C library's: answer
+ * fstat and isatty for them here instead of passing an unknown number on. */
+int rs_fd_fstat(int fd, struct stat *st) {
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) {
+        if (!rs_stream_open(fd)) return -1;
+        memset(st, 0, sizeof *st); st->st_mode = S_IFIFO | S_IRUSR | S_IWUSR; return 0;
+    }
+#endif
+    if (rs_socket_tagged(fd)) {
+        if (rs_socket_index(fd) < 0) return -1;
+        memset(st, 0, sizeof *st); st->st_mode = S_IFSOCK | S_IRUSR | S_IWUSR; return 0;
+    }
+    RS_FS(int, -1, fstat(fd, st));
+}
+int rs_fd_isatty(int fd) {
+#ifdef RS_AROS_ABIV1
+    if (rs_stream_tagged(fd)) { if (rs_stream_open(fd)) errno = ENOTTY; return 0; }
+#endif
+    if (rs_socket_tagged(fd)) { if (rs_socket_index(fd) >= 0) errno = ENOTTY; return 0; }
+    return isatty(fd);
+}
 int rs_fd_dup(int fd) {
     RS_STREAM(fd, (errno = ENOTSUP, -1));
     if (!rs_socket_tagged(fd)) { RS_FS(int, -1, dup(fd)); }

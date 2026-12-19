@@ -415,11 +415,13 @@ extern "C" {
     pub fn dup2(old: c_int, new: c_int) -> c_int;
     #[link_name = "rs_fs_pipe"]
     pub fn pipe(fds: *mut c_int) -> c_int;
+    #[link_name = "rs_fd_isatty"]
     pub fn isatty(fd: c_int) -> c_int;
     pub fn ftruncate(fd: c_int, length: off_t) -> c_int;
     pub fn fsync(fd: c_int) -> c_int;
     #[link_name = "rs_fs_stat"]
     pub fn stat(path: *const c_char, buf: *mut stat) -> c_int;
+    #[link_name = "rs_fd_fstat"]
     pub fn fstat(fd: c_int, buf: *mut stat) -> c_int;
     #[link_name = "rs_fs_lstat"]
     pub fn lstat(path: *const c_char, buf: *mut stat) -> c_int;
