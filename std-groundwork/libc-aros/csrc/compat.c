@@ -19,6 +19,7 @@
 #define _GNU_SOURCE
 #endif
 #include "terminal_abi.h"
+#include "upath_aros.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -804,6 +805,63 @@ int rs_fs_open(const char *p, int flags, ...) {
     RS_FS(int, -1, rs_open_errno(p, flags, mode));
 }
 int rs_fs_stat(const char *p, struct stat *s) { RS_FS(int, -1, stat(p,s)); }
+
+/* Names in the program's own form and dos.library. A program linked with
+ * -nix gives posixc Unix-form names, which posixc converts before calling
+ * DOS; code of ours that calls DOS itself converts them the same way
+ * (upath_aros.c). Whether the program uses them is posixc's state, set by
+ * -nix's startup code and not readable from outside; getcwd shows it: it
+ * answers "/RAM/x" with it and "RAM:x" without, and an AmigaDOS name of a
+ * directory never begins with '/'. Called with rs_fs_mutex held, since
+ * getcwd uses posixc's shared conversion buffer. */
+static int rs_unix_names_locked(void) {
+    static int known = -1;
+    if (known >= 0) return known;
+    for (size_t size = 256; size <= 65536; size *= 2) {
+        char *buf = malloc(size);
+        if (!buf) { errno = ENOMEM; return -1; }
+        if (getcwd(buf, size)) {
+            known = buf[0] == '/';
+            free(buf);
+            return known;
+        }
+        int err = errno;
+        free(buf);
+        if (err != ERANGE) { errno = err; return -1; }
+    }
+    errno = ENAMETOOLONG;
+    return -1;
+}
+
+/* The AmigaDOS name for p, in memory from malloc; NULL with errno. */
+static char *rs_dos_name_locked(const char *p) {
+    int unix_names = rs_unix_names_locked();
+    if (unix_names < 0) return NULL;
+    size_t size = strlen(p) + 2;
+    char *dos = malloc(size);
+    if (!dos) { errno = ENOMEM; return NULL; }
+    if (!unix_names) { memcpy(dos, p, size - 1); return dos; }
+    if (rs_upath_to_dos(p, dos, size) < 0) { int err = errno; free(dos); errno = err; return NULL; }
+    return dos;
+}
+
+/* For Rust code that hands names to DOS or the shell (std::process on
+ * ABIv1). Returns 0, or -1 with errno (ERANGE when buf is too small). */
+int rs_path_dos(const char *p, char *buf, size_t size) {
+    int lock_error = pthread_mutex_lock(&rs_fs_mutex);
+    if (lock_error) { errno = lock_error; return -1; }
+    char *dos = rs_dos_name_locked(p);
+    int err = errno, rc = -1;
+    if (dos) {
+        size_t len = strlen(dos);
+        if (len < size) { memcpy(buf, dos, len + 1); rc = 0; } else err = ERANGE;
+        free(dos);
+    }
+    pthread_mutex_unlock(&rs_fs_mutex);
+    errno = err;
+    return rc;
+}
+
 #ifdef RS_AROS_ABIV1
 int rs_fs_lstat(const char *p, struct stat *s) { RS_FS(int, -1, lstat(p,s)); }
 #else

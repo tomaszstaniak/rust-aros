@@ -44,6 +44,7 @@ unsafe extern "C" {
         status: *mut c_int,
     ) -> c_long;
     fn rs_proc_break(token: *const c_void) -> c_int;
+    fn rs_path_dos(path: *const c_char, buf: *mut c_char, size: usize) -> c_int;
 }
 
 /// What the thread of a child leaves behind: the return code of the
@@ -77,36 +78,20 @@ fn quote_into(arg: &[u8], line: &mut Vec<u8>) {
 
 /// A program linked with -nix gets Unix path names from posixc (argv[0], so
 /// current_exe, and getcwd): "/RAM/dir/prog". The shell and DOS Lock() take
-/// AmigaDOS names, "RAM:dir/prog". Converts those forms, as posixc does for
-/// its own calls; a name with a volume or device part is left alone, and so
-/// is everything when the program does not use Unix names.
-fn dos_path(path: &[u8]) -> Vec<u8> {
-    let unix_names = crate::env::current_dir().is_ok_and(|d| d.as_os_str().as_bytes().first() == Some(&b'/'));
-    if !unix_names || path.contains(&b':') {
-        return path.to_vec();
+/// AmigaDOS names, "RAM:dir/prog". libc-aros converts a name of the
+/// program's own form exactly as posixc does for its own calls (".." is the
+/// parent, "/" the volume root, "/dev/null" NIL:) and leaves it alone when
+/// the program does not use Unix names; it asks posixc which form that is,
+/// not std, so how std reports paths does not change it.
+fn dos_path(path: &[u8]) -> io::Result<Vec<u8>> {
+    let name = c_string(path)?;
+    let mut buf = vec![0u8; path.len() + 2];
+    if unsafe { rs_path_dos(name.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    // "." is dropped; ".." is an empty part, which DOS reads as the parent.
-    let mut parts = path
-        .split(|&b| b == b'/')
-        .filter(|c| !c.is_empty() && *c != b".")
-        .map(|c| if c == b".." { &b""[..] } else { c });
-    let mut out = Vec::new();
-    if path.first() == Some(&b'/') {
-        match parts.next() {
-            Some(volume) if !volume.is_empty() => {
-                out.extend_from_slice(volume);
-                out.push(b':');
-            }
-            _ => return path.to_vec(),
-        }
-    }
-    for (i, part) in parts.enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(part);
-    }
-    out
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    buf.truncate(len);
+    Ok(buf)
 }
 
 fn c_string(bytes: &[u8]) -> io::Result<CString> {
@@ -152,14 +137,14 @@ impl Command {
         }
 
         let mut line = Vec::new();
-        quote_into(&dos_path(program.as_bytes()), &mut line);
+        quote_into(&dos_path(program.as_bytes())?, &mut line);
         for arg in self.get_args() {
             line.push(b' ');
             quote_into(arg.as_bytes(), &mut line);
         }
         let line = c_string(&line)?;
         let cwd = match self.get_current_dir() {
-            Some(dir) => Some(c_string(&dos_path(dir.as_os_str().as_bytes()))?),
+            Some(dir) => Some(c_string(&dos_path(dir.as_os_str().as_bytes())?)?),
             None => None,
         };
         let mut keys = Vec::new();
