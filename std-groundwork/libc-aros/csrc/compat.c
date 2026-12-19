@@ -804,7 +804,45 @@ int rs_fs_open(const char *p, int flags, ...) {
     RS_FS(int, -1, rs_open_errno(p, flags, mode));
 }
 int rs_fs_stat(const char *p, struct stat *s) { RS_FS(int, -1, stat(p,s)); }
+#ifdef RS_AROS_ABIV1
 int rs_fs_lstat(const char *p, struct stat *s) { RS_FS(int, -1, lstat(p,s)); }
+#else
+/* The ABIv11 C library's lstat follows a soft link in the last component, so
+ * symlink_metadata never reported a link and std's remove_dir_all treated a
+ * link given as its path as the directory it points to. Ask the handler
+ * about the last component alone: lock the parent (DOS resolves links on the
+ * way there) and read the name as a link. A file reached through a linked
+ * directory is not itself a link. A dangling link is reported too. */
+static ssize_t rs_soft_link_length(const char *p) {
+    const char *name = (const char *)FilePart((STRPTR)p);
+    const char *end = (const char *)PathPart((STRPTR)p);
+    if (!*name || end - p >= 1024) return -1;
+    char parent[1024], target[1024];
+    memcpy(parent, p, end - p);
+    parent[end - p] = 0;
+    BPTR dir = Lock((STRPTR)parent, SHARED_LOCK);
+    if (!dir) return -1;
+    struct FileLock *fl = BADDR(dir);
+    LONG n = ReadLink(fl->fl_Task, dir, (STRPTR)name, (STRPTR)target, sizeof target);
+    UnLock(dir);
+    return n > 0 ? (ssize_t)strnlen(target, sizeof target) : n == -2 ? (ssize_t)sizeof target : -1;
+}
+static int rs_lstat(const char *p, struct stat *s) {
+    int saved = errno;
+    int rc = lstat(p, s);
+    int err = errno;
+    if (rc < 0 && err != ENOENT) return rc;
+    ssize_t len = rs_soft_link_length(p);
+    if (len < 0) { errno = rc < 0 ? err : saved; return rc; }
+    if (rc < 0) memset(s, 0, sizeof *s);
+    s->st_mode = S_IFLNK | S_IRWXU | S_IRWXG | S_IRWXO;
+    s->st_size = len;
+    s->st_nlink = 1;
+    errno = saved;
+    return 0;
+}
+int rs_fs_lstat(const char *p, struct stat *s) { RS_FS(int, -1, rs_lstat(p,s)); }
+#endif
 int rs_fs_mkdir(const char *p, mode_t m) { RS_FS(int, -1, mkdir(p,m)); }
 int rs_fs_rmdir(const char *p) { RS_FS(int, -1, rmdir(p)); }
 int rs_fs_unlink(const char *p) { RS_FS(int, -1, unlink(p)); }
