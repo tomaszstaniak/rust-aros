@@ -27,9 +27,17 @@ def add_after(s, anchor, extra, count=1):
     return s.replace(anchor, anchor + extra, count)
 
 print("patching std at", STD)
+# .patched is written after the last step; .patching marks a run that has
+# begun. The edits are not idempotent, so a copy with .patching and without
+# .patched (a step failed, or the run was stopped) is refused, not completed.
 marker = os.path.join(STD, "os/aros/.patched")
+partial = os.path.join(STD, "os/aros/.patching")
 if os.path.exists(marker):
     print("  already patched; restore a clean rust-src copy to re-apply"); sys.exit(0)
+if os.path.exists(partial):
+    sys.exit("  an earlier run stopped part-way; restore a clean rust-src copy")
+os.makedirs(os.path.join(STD, "os/aros"), exist_ok=True)
+open(partial, "w").write("aros std patch in progress\n")
 
 # 1. os::aros module: raw types and MetadataExt, modelled on os::haiku.
 os.makedirs(os.path.join(STD, "os/aros"), exist_ok=True)
@@ -188,9 +196,6 @@ if '"aros"' not in b:
     b = b.replace('        || target_os == "haiku"', '        || target_os == "haiku"\n        || target_os == "aros"', 1)
     open(bp, "w").write(b); print("  patched build.rs (supported OS list)")
 
-open(marker, "w").write("aros std patch applied\n")
-print("done")
-
 # 11. paths: an AmigaDOS volume or assign ends with ':' (`RAM:`, `Work:`).
 #     Pushing onto one must not add '/', which there means "parent", and a
 #     pushed path that names its own volume (`RAM:x`) replaces the base, as an
@@ -256,3 +261,8 @@ def mutex_errorcheck_aros(s):
         "            #[cfg(target_os = \"aros\")]\n            let kind = libc::PTHREAD_MUTEX_ERRORCHECK;\n"
         "            cvt_nz(libc::pthread_mutexattr_settype(attr.0.get(), kind)).unwrap();", 1)
 edit("sys/pal/unix/sync/mutex.rs", mutex_errorcheck_aros)
+
+# Every step above has succeeded.
+open(marker, "w").write("aros std patch applied\n")
+os.remove(partial)
+print("done")
