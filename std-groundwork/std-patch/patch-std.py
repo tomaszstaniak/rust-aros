@@ -238,3 +238,21 @@ def remove_dir_fallback_aros(s):
     s = s.replace(anchor, anchor.replace('    target_os = "l4re",\n', '    target_os = "l4re",\n    all(target_os = "aros", not(target_abi = "abiv1")),\n'), 1)
     return s
 edit("sys/fs/unix.rs", remove_dir_fallback_aros)
+
+# 13. Mutex relocking. std creates its pthread mutexes as PTHREAD_MUTEX_NORMAL
+#     because POSIX makes relocking one from the owning thread deadlock, and a
+#     second MutexGuard would alias the data. AROS pthread.library takes the
+#     semaphore again instead (pthread_mutex_lock.c, ObtainSemaphore nests;
+#     its deadlock branch is disabled), so relocking returned a second guard.
+#     PTHREAD_MUTEX_ERRORCHECK makes it answer EDEADLK, and std's lock panics
+#     on any error, which std documents for a relock. try_lock already
+#     answers EBUSY for the owner of a non-recursive mutex.
+def mutex_errorcheck_aros(s):
+    anchor = "            cvt_nz(libc::pthread_mutexattr_settype(attr.0.get(), libc::PTHREAD_MUTEX_NORMAL))\n                .unwrap();"
+    assert anchor in s, "mutex init changed shape"
+    return s.replace(anchor,
+        "            #[cfg(not(target_os = \"aros\"))]\n            let kind = libc::PTHREAD_MUTEX_NORMAL;\n"
+        "            // AROS relocks a NORMAL mutex from its owner instead of deadlocking.\n"
+        "            #[cfg(target_os = \"aros\")]\n            let kind = libc::PTHREAD_MUTEX_ERRORCHECK;\n"
+        "            cvt_nz(libc::pthread_mutexattr_settype(attr.0.get(), kind)).unwrap();", 1)
+edit("sys/pal/unix/sync/mutex.rs", mutex_errorcheck_aros)
