@@ -735,6 +735,35 @@ int rs_path_dos(const char *p, char *buf, size_t size) {
     return rc;
 }
 
+/* The full name of the program file, for std::env::current_exe when argv[0]
+ * is only the word typed in the Shell: the directory the program was loaded
+ * from (PROGDIR:) and the file name, in the program's own form of names.
+ * Returns 0, or -1 with errno. */
+int rs_program_path(const char *file, char *buf, size_t size) {
+    BPTR directory = GetProgramDir();
+    if (!directory) { errno = ENOENT; return -1; } /* a resident program */
+    int lock_error = pthread_mutex_lock(&rs_fs_mutex);
+    if (lock_error) { errno = lock_error; return -1; }
+    int unix_names = rs_unix_names_locked(), err = errno;
+    pthread_mutex_unlock(&rs_fs_mutex);
+    if (unix_names < 0) { errno = err; return -1; }
+    /* One byte in front for the slash of a Unix name. */
+    if (size < 2 || !NameFromLock(directory, (STRPTR)buf + 1, size - 1)
+        || !AddPart((STRPTR)buf + 1, (CONST_STRPTR)file, size - 1)) {
+        errno = ERANGE;
+        return -1;
+    }
+    char *volume = strchr(buf + 1, ':');
+    if (unix_names && volume) {
+        buf[0] = '/';
+        /* "Volume:file" is "/Volume/file". */
+        *volume = '/';
+    } else {
+        memmove(buf, buf + 1, strlen(buf + 1) + 1);
+    }
+    return 0;
+}
+
 #ifdef RS_AROS_ABIV1
 int rs_fs_lstat(const char *p, struct stat *s) { RS_FS(int, -1, lstat(p,s)); }
 #else
