@@ -2,7 +2,8 @@
 
 `stdreg` exercises the parts of std applications rely on: files (I/O, seek,
 truncate, metadata, copy, rename, directories, canonicalize, advisory locks,
-remove_dir_all), paths (std's path rules, temp_dir, canonicalize, current_dir,
+remove_dir_all), stacks of the program's own (a call on another stack and
+coroutines on a busy system), paths (std's path rules, temp_dir, canonicalize, current_dir,
 current_exe and Command use names of one kind), threads (spawn and join, names, scoped threads, channels,
 condition variables with and without timeout, Mutex owner relock and
 try_lock, barrier, RwLock, OnceLock, thread-local destructors, sleep, park),
@@ -23,7 +24,7 @@ In a Shell: `Stack 2000000`, then
 `stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]`. `--tty` states whether
 stdout is a console (`yes`) or redirected (`no`); `--net` makes a missing
 TCP/IP stack a failure instead of `SKIP`; `--only` runs one group (`files`,
-`paths`, `threads`, `process`, `streams`, `net`); `--log` appends every line to FILE,
+`paths`, `threads`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
 opening and closing it per line, so the result survives a hang. The program
 runs itself as the child for the process cases.
 

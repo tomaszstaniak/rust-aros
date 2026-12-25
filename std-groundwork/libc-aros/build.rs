@@ -23,7 +23,8 @@ fn main() {
     // older ABIv11 SDK is not built. Its user code is -mcmodel=large
     // (ISA_X8664_FLAGS in mainline configure.in), as is the Rust target.
     let v1 = env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("abiv1");
-    let mut sources = vec![csrc.join("compat.c"), csrc.join("upath_aros.c"), csrc.join("exec_adapter.c")];
+    let mut sources = vec![csrc.join("compat.c"), csrc.join("upath_aros.c"), csrc.join("exec_adapter.c"),
+                           csrc.join("stack_aros.c")];
     // The native AArch64 toolchain has no unwinder library; see the file.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
         sources.push(csrc.join("unwind_none.c"));

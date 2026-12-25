@@ -12,6 +12,8 @@
 //! A case still running after two minutes is reported as TIMEOUT; the
 //! program cannot end itself safely then (exit from another thread is not
 //! supported on AROS), so the run has to be stopped from outside.
+mod stacks;
+
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -351,6 +353,14 @@ fn threads(r: &mut Report, _: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn own_stacks(r: &mut Report, _: &Path) -> io::Result<()> {
+    say!("STEP stacks.coroutines");
+    let result = stacks::run();
+    say!("NOTE stacks.switches {result:?}");
+    r.check("stacks.coroutines", matches!(result, Ok(n) if n > 0), format!("{result:?}"));
+    Ok(())
+}
+
 fn process(r: &mut Report, root: &Path) -> io::Result<()> {
     let me = env::current_exe()?;
     say!("NOTE process.current_exe {me:?}");
@@ -594,7 +604,7 @@ fn main() {
         std::process::exit(20)
     }
     say!("root {root:?}");
-    let cases: [(&str, Case); 5] = [("files", files), ("paths", paths), ("threads", threads), ("process", process), ("streams", streams)];
+    let cases: [(&str, Case); 6] = [("files", files), ("paths", paths), ("threads", threads), ("stacks", own_stacks), ("process", process), ("streams", streams)];
     let wanted = |name: &str| only.as_deref().is_none_or(|o: &str| o == name);
     for (name, f) in cases {
         if wanted(name) {
