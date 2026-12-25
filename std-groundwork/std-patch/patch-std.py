@@ -132,11 +132,11 @@ shutil.copyfile(os.path.join(HERE, "process_aros.rs"), os.path.join(STD, "sys/pr
 edit("sys/process/unix/mod.rs", lambda s: add_after(s, 'cfg_select! {\n',
      '    all(target_os = "aros", target_abi = "abiv1") => {\n        mod aros;\n        use aros as imp;\n    }\n'))
 
-# 9f. pthread_condattr_setclock does not exist on AROS. std asserts on its
-#     result and then computes condvar deadlines against the clock it thinks
-#     it selected, so claiming success makes every timed wait use a monotonic
-#     deadline against a realtime clock -- timers then never fire. Put AROS in
-#     the list of platforms that keep CLOCK_REALTIME instead.
+# 9f. Condvar deadlines stay on CLOCK_REALTIME. The ABIv11 pthread library has
+#     no pthread_condattr_setclock; mainline has it since 0f9874ae23, but both
+#     turn the deadline into an interval for timer.device as the wait begins,
+#     so setting the clock during a wait does not change its length and a
+#     monotonic clock would gain nothing.
 def condvar_realtime(s):
     # the default impl excludes these platforms, the fallback impl includes them
     s = s.replace('    target_os = "redox",\n    target_os = "teeos",\n)))]',
@@ -223,7 +223,8 @@ edit("path.rs", aros_volume_push)
 
 # 12. remove_dir_all: the modern implementation needs directory descriptors
 #     (openat, fdopendir, unlinkat on a directory fd). Mainline posixc has
-#     them; the ABIv11 C library does not, and libc-aros answers ENOTSUP.
+#     them (its open ignores O_NOFOLLOW; the entry types from the listing keep
+#     std out of linked directories); the ABIv11 C library does not, and libc-aros answers ENOTSUP.
 #     There, use std's path-based fallback, as std does for redox, vita, nto
 #     and the other targets without directory descriptors. It takes the type
 #     of each entry from the directory listing, which reports soft links as
