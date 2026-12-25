@@ -305,6 +305,15 @@ def aros_paths_cfg(s):
     return s.replace(anchor, "    'cfg(aros_paths, values(\"unix\", \"dos\"))',\n" + anchor)
 edit("../Cargo.toml", aros_paths_cfg)
 
+# 14a. Command forbids unwinding in the child between fork and exec. On ABIv11
+#      the child is a vfork one and shares the memory, so after the first
+#      command every panic of the parent aborted too.
+def no_abort_after_vfork(s):
+    anchor = "            crate::panic::always_abort();\n"
+    assert s.count(anchor) == 1, "do_exec's child branch changed shape"
+    return s.replace(anchor, "            #[cfg(not(target_os = \"aros\"))]\n" + anchor)
+edit("sys/process/unix/unix.rs", no_abort_after_vfork)
+
 # 15. env::consts: AROS by name, and what its shared libraries are called.
 def env_consts_aros(s):
     anchor = '#[cfg(target_os = "cygwin")]\npub mod os {'

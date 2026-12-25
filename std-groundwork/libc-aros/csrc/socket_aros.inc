@@ -378,9 +378,16 @@ int rs_getaddrinfo(const char *node, const char *service, const struct rs_addrin
         if ((failed = rs_addrinfo_add(&tail, numeric, port, hints)) == 0) *res = head;
         return failed;
     }
+    /* A second opening by the same task gives the base it already has. That
+       one keeps its settings; only a new one gets an errno of this call. */
     LONG error = 0;
-    struct Library *SocketBase = rs_net_open(&error, NULL);
+    struct Library *SocketBase = OpenLibrary("bsdsocket.library", 4);
     if (!SocketBase) { errno = ENETDOWN; return EAI_SYSTEM; }
+    struct Task *me = FindTask(NULL);
+    struct rs_net *own = me == rs_net_main.owner ? &rs_net_main
+        : rs_net_key_made && !pthread_equal(pthread_self(), 0) ? pthread_getspecific(rs_net_key) : NULL;
+    if (SocketBase != rs_net_main.base && (!own || SocketBase != own->base))
+        SocketBaseTags(SBTM_SETVAL(SBTC_ERRNOPTR(sizeof(error))), (IPTR)&error, TAG_END);
     struct hostent *he = gethostbyname((char *)node);
     if (!he) {
         LONG why = 0;
