@@ -113,4 +113,4 @@ echo "setup: SDK       $SDK"
 echo "setup: profile   $PROFILE"
 echo "setup: wrote     x86_64-aros.json, aros-env.toml"
 echo
-echo "Next:  cd template && cargo +nightly-2026-08-31 build --release"
+echo "Next:  cd template && cargo +nightly-2026-11-07 build --release"

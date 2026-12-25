@@ -45,7 +45,7 @@ def build(args):
         raise ValueError('output must be new and outside repository')
     config = json.loads(args.config.read_text())
     compiler = command(['rustc', '+' + config['toolchain'], '--version']).decode().strip()
-    if compiler != 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)':
+    if compiler != 'rustc 1.101.0-nightly (c980177d8 2026-11-06)':
         raise ValueError('wrong pinned Rust compiler')
     options = native_options(REPO, 'unwind', os.environ)
     gcc, sdk, ar = [config[k] for k in ('gcc', 'sdk', 'ar')]

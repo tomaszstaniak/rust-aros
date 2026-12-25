@@ -37,7 +37,7 @@ between the SDKs.
 * An AROS SDK and cross toolchain for the target (`x86_64-aros-gcc`, or
   `aarch64-aros-clang` for the Raspberry Pi).
 * The pinned Rust nightly with the sources:
-  `rustup toolchain install nightly-2026-09-01 --profile minimal --component rust-src`
+  `rustup toolchain install nightly-2026-11-07 --profile minimal --component rust-src`
   Nightly is required because custom target files and `-Z build-std` are not
   stable features.
 
@@ -49,7 +49,7 @@ Raspberry Pi, see `docs/profiles.md` and `std-groundwork/std-patch/README.md`.
 ```sh
 ./setup.sh                    # finds your toolchain, writes x86_64-aros.json
 cd template
-cargo +nightly-2026-09-01 build --release
+cargo +nightly-2026-11-07 build --release
 ```
 
 `setup.sh` looks for `x86_64-aros-gcc` on your `PATH` and for the SDK beside
@@ -74,7 +74,7 @@ start the program for you:
 
 ```sh
 cd examples/plasma
-cargo +nightly-2026-09-01 run --release
+cargo +nightly-2026-11-07 run --release
 ```
 
 This uses `tools/aros-qemu-run.py`, which publishes the binary on a small ISO,

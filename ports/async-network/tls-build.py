@@ -9,7 +9,7 @@ APKG_REV='91ac4d8f00bbaf5ac5b057322d3937a61acd1cd7'
 def build(args):
     options=native_options(REPO,args.profile,os.environ)
     rust=subprocess.check_output(['rustc','+'+args.toolchain,'--version'],text=True).strip()
-    if rust!='rustc 1.100.0-nightly (0dfb098f3 2026-08-31)': raise ValueError('select pinned compiler')
+    if rust!='rustc 1.101.0-nightly (c980177d8 2026-11-06)': raise ValueError('select pinned compiler')
     # Resolve the immutable Git tree, never copy a mutable apkg working tree.
     paths=['third_party/mbedtls','third_party/jitterentropy','src/tls','sdk/mbedtls-sources.txt','sdk/make-packages.sh','LICENSE']
     archive=subprocess.check_output(['git','-C',str(args.apkg),'archive',APKG_REV,*paths])

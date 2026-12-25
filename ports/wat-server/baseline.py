@@ -14,7 +14,7 @@ import uuid
 
 REPO = Path(__file__).resolve().parents[2]
 PORT = Path(__file__).resolve().parent
-PINNED_RUST = 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)'
+PINNED_RUST = 'rustc 1.101.0-nightly (c980177d8 2026-11-06)'
 
 
 def check_results(results, prefix, profile, probes=True, payload=None):

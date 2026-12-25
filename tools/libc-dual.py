@@ -23,8 +23,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.189"
-CHECKSUM = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+VERSION = "0.2.191"
+CHECKSUM = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 
 class Failure(Exception):

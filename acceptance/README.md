@@ -1,14 +1,14 @@
 # Common AROS acceptance
 
 This builds real C, no_std and std executables for two explicit CPU/ABI/SDK
-profiles. Both profiles can use the same private Rust 1.100.0-nightly source
+profiles. Both profiles can use the same private Rust 1.101.0-nightly source
 sysroot; ARM reuses Jonx's PAL rather than reconstructing it. No shared SDK,
 toolchain, rustup registration or guest is changed by these build tools.
 
 ## Rebuild
 
-Install `nightly-2026-09-01` with `rust-src` (its compiler commit is dated
-2026-08-31; the distribution date is one day later). Clone
+Install `nightly-2026-11-07` with `rust-src` (its compiler commit is dated
+2026-11-06; the distribution date is one day later). Clone
 <https://github.com/jonx/rust-aros> and check out
 `2e2845efb6aaa111b5a26c9685e96d08fad340f4`; clone
 <https://github.com/pomaros/pomaros-hosted> and check out
@@ -18,7 +18,7 @@ Their source licenses and authorship remain with those repositories.
 ```sh
 python3 tools/common-sysroot.py /path/to/jonx-rust /new/private/sysroot
 # An already installed alias is permitted only if its full version matches:
-# append --base nightly (the session used this with 0dfb098f3).
+# append --base NAME.
 
 python3 tools/build-acceptance.py --profile aarch64-v1-raspi \
   --sysroot /new/private/sysroot \

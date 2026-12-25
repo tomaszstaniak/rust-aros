@@ -20,8 +20,8 @@ The destination must be new. Upstream and Cargo registry sources stay unchanged.
     export CARGO_TARGET_DIR=YOUR_PRIVATE_BUILD_DIRECTORY
     python3 ports/wat-server/build.py WORKSPACE --toolchain nightly
 
-The pinned compiler used for acceptance is rustc 1.100.0-nightly
-(0dfb098f3 2026-08-31); stable 1.95 cannot compile the current upstream
+The pinned compiler is rustc 1.101.0-nightly
+(c980177d8 2026-11-06); stable 1.95 cannot compile the current upstream
 std::debug_assert_matches use. Populate the private Cargo cache first with
 cargo +nightly fetch --locked in the upstream export. Builds are offline.
 
@@ -32,7 +32,7 @@ For x86_64 ABIv11, use a separate prepared workspace and target directory:
 This uses the repository's generated aros-env.toml and x86_64-aros.json.
 The isolated std toolchain must include the exec adapter and previous M3 fixes.
 The application graph explicitly replaces libc 0.2.186 with this repository's
-libc-aros 0.2.189. The pinned inventory 0.3.24 crate archive is verified against
+libc-aros 0.2.191. The pinned inventory 0.3.24 crate archive is verified against
 the upstream lock checksum, extracted beside the workspace, and patched there.
 No SDK, registry source, global toolchain or guest library is overwritten.
 

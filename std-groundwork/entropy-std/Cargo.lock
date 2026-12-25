@@ -13,7 +13,7 @@ name = "entropy-std"
 version = "0.1.0"
 dependencies = [
  "getrandom",
- "libc 0.2.189",
+ "libc 0.2.191",
  "rand",
 ]
 
@@ -24,20 +24,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "libc 0.2.189 (registry+https://github.com/rust-lang/crates.io-index)",
+ "libc 0.2.191 (registry+https://github.com/rust-lang/crates.io-index)",
  "r-efi",
  "wasip2",
 ]
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "ppv-lite86"

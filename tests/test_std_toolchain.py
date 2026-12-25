@@ -39,7 +39,7 @@ class InstallerTests(unittest.TestCase):
         rustup.write_text('''#!/bin/sh
 case "$*" in
   *"--print sysroot"*) printf '%s\\n' "$TEST_SYSROOT" ;;
-  *"rustc -V"*) echo "${TEST_VERSION:-rustc 1.100.0-nightly (0dfb098f3 2026-08-31)}" ;;
+  *"rustc -V"*) echo "${TEST_VERSION:-rustc 1.101.0-nightly (c980177d8 2026-11-06)}" ;;
   "toolchain list") printf '%s\\n' "${TEST_NAMES:-nightly-aarch64-apple-darwin}" ;;
   "toolchain link "*) [ "${TEST_LINK_FAIL:-0}" = 0 ] || exit 9
                        printf '%s\\n' "$*" >> "$TEST_LINK_LOG" ;;

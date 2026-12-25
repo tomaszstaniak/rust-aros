@@ -1,0 +1,114 @@
+Subject: Provide the std interfaces added up to Rust 1.101 in the Jonx PAL
+
+What: rename_noreplace, ReadDir::dir, the IPv6 hop limits, split_paths_ref
+and the extra home and media directories, each reporting "unsupported" as
+std's own platforms without them do.
+Scope: AArch64 PAL imported from jonx/rust-aros 2e2845efb6aaa111b5a26c9685e96d08fad340f4.
+License: MIT OR Apache-2.0, matching the source files.
+
+--- a/sys/fs/aros.rs
++++ b/sys/fs/aros.rs
+@@ -21,7 +21,7 @@
+ use crate::fs::TryLockError;
+ use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
+ use crate::path::{Path, PathBuf};
+-pub use crate::sys::fs::common::Dir;
++pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs};
+ use crate::sys::time::SystemTime;
+ use crate::sys::unsupported;
+ 
+@@ -302,6 +302,12 @@
+         f.debug_struct("ReadDir").field("root", &self.root).finish()
+     }
+ }
++impl ReadDir {
++    pub fn dir(&self) -> io::Result<Dir> {
++        unsupported()
++    }
++}
++
+ impl Iterator for ReadDir {
+     type Item = io::Result<DirEntry>;
+     fn next(&mut self) -> Option<io::Result<DirEntry>> {
+@@ -720,4 +726,8 @@
+ 
+ pub fn set_perm_nofollow(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
+     Err(io::Error::UNSUPPORTED_PLATFORM)
++}
++
++pub fn rename_noreplace(_old: &Path, _new: &Path) -> io::Result<()> {
++    unsupported()
+ }
+--- a/sys/net/connection/aros.rs
++++ b/sys/net/connection/aros.rs
+@@ -374,6 +374,14 @@
+         Ok(v != 0)
+     }
+ 
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported_v6()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported_v6()
++    }
++
+     pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
+         self.0.setsockopt(IPPROTO_IP, IP_TTL, ttl as c_int)
+     }
+@@ -445,6 +453,14 @@
+         Ok(TcpListener(self.0.try_clone()?))
+     }
+ 
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported_v6()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported_v6()
++    }
++
+     pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
+         self.0.setsockopt(IPPROTO_IP, IP_TTL, ttl as c_int)
+     }
+@@ -569,6 +585,14 @@
+         Ok(v != 0)
+     }
+ 
++    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported_v6()
++    }
++
++    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported_v6()
++    }
++
+     pub fn set_multicast_ttl_v4(&self, ttl: u32) -> io::Result<()> {
+         self.0.setsockopt(IPPROTO_IP, IP_MULTICAST_TTL, ttl as u8)
+     }
+@@ -607,6 +631,14 @@
+     }
+ 
+     pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> {
++        unsupported_v6()
++    }
++
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported_v6()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
+         unsupported_v6()
+     }
+ 
+--- a/sys/paths/mod.rs
++++ b/sys/paths/mod.rs
+@@ -5,7 +5,7 @@
+         mod unsupported;
+         mod imp {
+             pub use super::aros::{getcwd, chdir, temp_dir};
+-            pub use super::unsupported::{current_exe, SplitPaths, split_paths, JoinPathsError, join_paths, home_dir};
++            pub use super::unsupported::{current_exe, SplitPaths, SplitPathsRef, split_paths, split_paths_ref, JoinPathsError, join_paths, home_dir};
+         }
+     
+     }

@@ -19,7 +19,7 @@ error chain.
 ## Setting it up
 
 ```sh
-rustup toolchain install nightly-2026-09-01 --profile minimal --component rust-src
+rustup toolchain install nightly-2026-11-07 --profile minimal --component rust-src
 ./make-std-toolchain.sh /absolute/new/sysroot aros-local
 cd ../std-hello
 cargo +aros-local build --release
@@ -123,5 +123,5 @@ was verified by hand before trusting it.
   reads, and writable shared file maps are refused. `mprotect` enforces
   nothing and refuses anything but read/write.
 * Nightly only, and the patch targets the `rust-src` shipped with
-  `rustc 1.100.0-nightly (2026-08-31)`. Other nightlies may need it adjusted.
+  `rustc 1.101.0-nightly (2026-11-06)`. Other nightlies may need it adjusted.
 * `panic = abort` still — no unwinding.

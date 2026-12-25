@@ -21,7 +21,7 @@ def main():
     try:
         options=native_options(REPO,args.profile,os.environ)
         rust=subprocess.check_output(['rustc','+'+args.toolchain,'--version'],text=True).strip()
-        if rust != 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)':
+        if rust != 'rustc 1.101.0-nightly (c980177d8 2026-11-06)':
             raise ValueError('select the pinned compiler; got '+rust)
         status=prepare(args.archives,args.output)
         output=args.output.resolve()

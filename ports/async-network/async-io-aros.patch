@@ -22,7 +22,7 @@ unsupported DNS, Unix sockets and worker-task I/O are not enabled.
  ]
 +
 +[target.'cfg(target_os = "aros")'.dependencies.libc]
-+version = "=0.2.189"
++version = "=0.2.191"
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -82,13 +82,24 @@

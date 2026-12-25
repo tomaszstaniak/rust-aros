@@ -84,7 +84,7 @@ if args.aros:
     config += ["--config", 'patch.crates-io.inventory.path=' + json.dumps(str(dependency))]
     packages = tomllib.loads((work / "Cargo.lock").read_text())["package"]
     if any(x["name"] == "libc" and x["version"] == "0.2.186" for x in packages):
-        subprocess.run(cargo + ["update", "-p", "libc@0.2.186", "--precise", "0.2.189", "--offline"] + config,
+        subprocess.run(cargo + ["update", "-p", "libc@0.2.186", "--precise", "0.2.191", "--offline"] + config,
                        cwd=work, check=True)
 binary = "wat_server"
 if args.cancellation_probe:

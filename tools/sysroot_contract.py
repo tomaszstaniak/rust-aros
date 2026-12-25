@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cargo_flags
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPILER = 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)'
+COMPILER = 'rustc 1.101.0-nightly (c980177d8 2026-11-06)'
 PAL = '2e2845efb6aaa111b5a26c9685e96d08fad340f4'
 # Target file name -> path profile. A DOS profile's name ends in -dos; std's
 # build.rs relies on it. `None`: the imported AArch64 PAL with its own paths.

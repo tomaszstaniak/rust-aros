@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # AArch64 profile (aarch64-v1-raspi-unix) takes the same std paths and libc-aros
 # as x86_64 mainline.
 ARM = 'all(target_os = "aros", target_arch = "aarch64", not(target_family = "unix"))'
-VERSION = 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)'
+VERSION = sysroot_contract.COMPILER
 spec = importlib.util.spec_from_file_location('jonx_sysroot', ROOT / 'tools/jonx-sysroot.py')
 jonx = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(jonx)
@@ -129,13 +129,15 @@ def merge(std, source):
     # Applied last: it also edits the fd extension copied above.
     subprocess.run(['patch', '-p1', '-i', ROOT / 'patches/jonx/0003-serialize-crt-path-calls.patch'],
                    cwd=std, check=True)
+    subprocess.run(['patch', '-p1', '-i', ROOT / 'patches/jonx/0005-rust-1.101-interfaces.patch'],
+                   cwd=std, check=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('jonx_source', type=Path)
     p.add_argument('new_sysroot', type=Path)
-    p.add_argument('--base', default='nightly-2026-09-01', help='installed compiler, checked against the exact pinned version')
+    p.add_argument('--base', default='nightly-2026-11-07', help='installed compiler, checked against the exact pinned version')
     a = p.parse_args()
     source, dest = a.jonx_source.resolve(), a.new_sysroot.absolute()
     jonx.validate_source(source)
