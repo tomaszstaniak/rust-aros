@@ -112,6 +112,12 @@ The official-profile tests need a prepared source tree in
 - Forced process termination is not supported.
 - Creating the first TLS key inside a destructor is not supported.
 - `home_dir` uses a nonempty `HOME` only, without a user-database fallback.
+- Files have one time, the time of modification. A request to set only the
+  access time is refused, and so is a time before 1978. FAT stores times in
+  steps of two seconds.
+- On ABIv11, a FAT volume still reports the old length right after
+  `File::set_len` on an open file, and appending does not change a file's
+  time.
 
 ## Host tests
 

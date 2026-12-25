@@ -1047,7 +1047,23 @@ int rs_fs_handle(int fd, long *handle) { RS_FS(int, -1, __get_default_file(fd, h
 #endif
 int rs_fs_chown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, chown(p,u,g)); }
 int rs_fs_lchown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, lchown(p,u,g)); }
-int rs_fs_chmod(const char *p, mode_t m) { RS_FS(int, -1, chmod(p,m)); }
+/* The FAT handler of ABIv11 changes the protection and answers FALSE with
+ * error 0, as for a date (rs_set_file_date). */
+static int rs_chmod_answer(int rc, int saved) {
+    if (rc < 0 && errno == 0) { errno = saved; return 0; }
+    return rc;
+}
+static int rs_chmod_name(const char *p, mode_t m) { RS_FS(int, -1, chmod(p,m)); }
+int rs_fs_chmod(const char *p, mode_t m) {
+    int saved = errno;
+    SetIoErr(ERROR_OBJECT_NOT_FOUND);
+    return rs_chmod_answer(rs_chmod_name(p, m), saved);
+}
+int rs_fd_fchmod(int fd, mode_t m) {
+    int saved = errno;
+    SetIoErr(ERROR_OBJECT_NOT_FOUND);
+    return rs_chmod_answer(fchmod(fd, m), saved);
+}
 int rs_fs_openat(int fd, const char *p, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }

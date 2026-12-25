@@ -867,6 +867,7 @@ pub const fn WCOREDUMP(_s: c_int) -> bool { false }
 extern "C" {
     #[link_name = "rs_fs_chmod"]
     pub fn chmod(path: *const c_char, mode: mode_t) -> c_int;
+    #[link_name = "rs_fd_fchmod"]
     pub fn fchmod(fd: c_int, mode: mode_t) -> c_int;
     #[link_name = "rs_fs_chown"]
     pub fn chown(path: *const c_char, uid: uid_t, gid: gid_t) -> c_int;
