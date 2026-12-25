@@ -32,7 +32,7 @@ static void rs_selector_reap(void) {
 }
 int rs_selector_owner(void) { return rs_socket_ready(); }
 int rs_reactor_owner(void) {
-    if (FindTask(NULL) == rs_socket_owner) return 0;
+    if (FindTask(NULL) == rs_net_main.owner) return 0;
     errno = ENOTSUP;
     return -1;
 }
@@ -66,7 +66,7 @@ void rs_selector_free(void *context) {
     if (owner == FindTask(NULL)) rs_selector_reap();
 }
 static void rs_selector_shutdown(void) {
-    if (FindTask(NULL) != rs_socket_owner) return;
+    if (FindTask(NULL) != rs_net_main.owner) return;
     for (struct rs_selector *s = rs_selectors; s; s = s->next) s->retired = 1;
     rs_selector_reap();
 }
@@ -78,7 +78,7 @@ int rs_selector_notify(void *context) {
 }
 int rs_selector_validate(void *context, int fd) {
     if (rs_selector_check(context) < 0 || rs_socket_ready() < 0) return -1;
-    return rs_socket_index(fd) < 0 ? -1 : 0;
+    return rs_socket_mine(fd) ? 0 : -1;
 }
 /* The owner can run an executor with no network library. Keep the timer
  * request on its task and reap every reply before the next wait. */
@@ -128,14 +128,15 @@ int rs_selector_wait(void *context, struct rs_pollfd *fds, size_t n, int64_t mic
         if (n) { errno = ENETDOWN; return -1; }
         return rs_selector_wait_local(s, micros);
     }
-    if (rs_socket_ready() < 0) return -1;
+    NEEDSOCK;
     fd_set readset, writeset;
     FD_ZERO(&readset); FD_ZERO(&writeset);
     int max = -1;
     for (size_t i = 0; i < n; i++) {
         fds[i].revents = 0;
-        int raw = rs_socket_index(fds[i].fd);
-        if (raw < 0) return -1;
+        struct rs_socket_slot *slot = rs_socket_mine(fds[i].fd);
+        if (!slot) return -1;
+        int raw = slot->raw;
         if (fds[i].events & ~5) { errno = ENOTSUP; return -1; }
         if (fds[i].events & 1) FD_SET(raw, &readset);
         if (fds[i].events & 4) FD_SET(raw, &writeset);
@@ -147,11 +148,12 @@ int rs_selector_wait(void *context, struct rs_pollfd *fds, size_t n, int64_t mic
     ULONG signals = s->mask;
     int result = WaitSelect(max + 1, &readset, &writeset, NULL,
                             micros < 0 ? NULL : &timeout, &signals);
-    if (result < 0) { errno = Errno(); return -1; }
+    if (rs_net_result(net, result) < 0) return -1;
     int count = 0;
     for (size_t i = 0; i < n; i++) {
-        int raw = rs_socket_index(fds[i].fd);
-        if (raw < 0) return -1;
+        struct rs_socket_slot *slot = rs_socket_mine(fds[i].fd);
+        if (!slot) return -1;
+        int raw = slot->raw;
         if ((fds[i].events & 1) && FD_ISSET(raw, &readset)) fds[i].revents |= 1;
         if ((fds[i].events & 4) && FD_ISSET(raw, &writeset)) fds[i].revents |= 4;
         if (fds[i].revents) count++;

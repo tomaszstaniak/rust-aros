@@ -15,7 +15,8 @@ The **`std` path** uses a toolchain that
 `std-groundwork/std-patch/make-std-toolchain.sh` creates. With it an ordinary
 Rust program (`std::fs`, `std::thread`, `std::net`, `std::process`,
 `HashMap`) and crates such as `serde`, `serde_json`, `anyhow`, ripgrep and
-tokio build for AROS. Known gaps are listed in
+tokio build for AROS; `docs/networking.md` says what sockets can do on which
+stack. Known gaps are listed in
 `std-groundwork/std-patch/README.md`; read *Limitations* below before you
 plan a project around either path.
 

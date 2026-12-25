@@ -1,0 +1,14 @@
+[package]
+name = "net-threads"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "netthreads"
+path = "src/main.rs"
+
+[features]
+tokio = ["dep:tokio"]
+
+[dependencies]
+tokio = { version = "=1.54.1", optional = true, default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "io-util"] }

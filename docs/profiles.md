@@ -46,8 +46,8 @@ The official-profile tests need a prepared source tree in
 
 ## Limitations
 
-- Tokio networking has only been tested in the ports that use it (`ports/`);
-  a working runtime, timers or stdio do not mean sockets work.
+- Which threads may use a socket depends on the TCP/IP stack; see
+  `networking.md`.
 - Forced process termination is not supported.
 - Creating the first TLS key inside a destructor is not supported.
 - `home_dir` uses a nonempty `HOME` only, without a user-database fallback.

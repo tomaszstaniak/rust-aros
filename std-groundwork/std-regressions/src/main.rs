@@ -429,7 +429,7 @@ fn net(r: &mut Report, _: &Path, required: bool) -> io::Result<()> {
     let mut c = TcpStream::connect(addr)?;
     let (mut s, peer) = l.accept()?;
     r.check("net.accept_peer", peer.ip().is_loopback(), peer.to_string());
-    // Sockets belong to the main task here; transfer in turns.
+    // One thread, so in turns; net-threads covers sockets across threads.
     say!("STEP net.transfer");
     let mut total = 0;
     let block = [5u8; 8192];

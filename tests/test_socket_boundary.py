@@ -22,31 +22,37 @@ def function(source, signature):
 
 class SocketBoundary(unittest.TestCase):
     def test_deferred_close_failure_retains_ownership_and_retries(self):
-        source = (ROOT / "std-groundwork/libc-aros/csrc/compat.c").read_text()
+        source = (ROOT / "std-groundwork/libc-aros/csrc/socket_aros.inc").read_text()
         # Identify by name, allowing the implementation to change void to int.
-        before = source.index("rs_socket_drain(void)")
+        before = source.index("rs_socket_drain(struct rs_net *net)")
         start = source.rfind("static ", 0, before)
-        drain = function(source, source[start:before] + "rs_socket_drain(void)")
+        drain = function(source, source[start:before] + "rs_socket_drain(struct rs_net *net)")
         harness = r"""
 #include <assert.h>
 #include <errno.h>
-#define FD_SETSIZE 4
-struct rs_socket_slot { unsigned char live, pending; int fdflags, status; };
-static struct rs_socket_slot rs_socket_slots[FD_SETSIZE];
+#define RS_SOCKET_SLOTS 4
+struct Library;
+struct rs_net { struct Library *base; volatile int pending; int error; };
+struct rs_socket_slot { struct rs_net *net; int raw; unsigned char live, pending; };
+static struct rs_socket_slot rs_socket_slots[RS_SOCKET_SLOTS];
+static struct rs_net mine = {0, 1, EIO}, other;
 static int calls, fail = 1;
 static void Forbid(void) {}
 static void Permit(void) {}
-static int Errno(void) { return EIO; }
-static int CloseSocket(int fd) { assert(fd == 1); calls++; return fail ? -1 : 0; }
+#define CloseSocket(fd) close_socket(SocketBase, fd)
+static int close_socket(struct Library *base, int fd) { (void)base; assert(fd == 7); calls++; return fail ? -1 : 0; }
 """ + drain + r"""
 int main(void) {
-    rs_socket_slots[1].live = rs_socket_slots[1].pending = 1;
-    assert(rs_socket_drain() == -1 && errno == EIO);
-    assert(calls == 1 && rs_socket_slots[1].live && rs_socket_slots[1].pending);
+    rs_socket_slots[1] = (struct rs_socket_slot){&mine, 7, 1, 1};
+    /* Another base's socket is not this task's to close. */
+    rs_socket_slots[2] = (struct rs_socket_slot){&other, 3, 1, 1};
+    assert(rs_socket_drain(&mine) == -1 && errno == EIO);
+    assert(calls == 1 && rs_socket_slots[1].live && rs_socket_slots[1].pending && mine.pending);
     fail = 0;
-    assert(rs_socket_drain() == 0);
-    assert(calls == 2 && !rs_socket_slots[1].live && !rs_socket_slots[1].pending);
-    assert(rs_socket_drain() == 0 && calls == 2);
+    assert(rs_socket_drain(&mine) == 0);
+    assert(calls == 2 && !rs_socket_slots[1].live && !mine.pending);
+    assert(rs_socket_drain(&mine) == 0 && calls == 2);
+    assert(rs_socket_slots[2].live && rs_socket_slots[2].pending);
 }
 """
         with tempfile.TemporaryDirectory(prefix="aros-socket-") as directory:

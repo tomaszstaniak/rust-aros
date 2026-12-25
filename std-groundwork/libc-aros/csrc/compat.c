@@ -66,114 +66,7 @@ static pthread_mutex_t rs_fs_mutex = PTHREAD_MUTEX_INITIALIZER;
 #define ENOSYS_RET  do { errno = ENOSYS; return -1; } while (0)
 
 /* --- sockets ------------------------------------------------------------ */
-/* SocketBase is defined here, not taken from the SDK's net.lib: referencing
- * it there pulls in net.lib's autoinit, which puts up "Unable to open
- * bsdsocket.library" and exits when no TCP/IP stack is running. That stopped
- * every std program at startup, network or not. Here the library is opened
- * the same way at startup but is optional: without it SocketBase stays NULL
- * and the socket calls below fail with ENETDOWN. A stack started after the
- * program is not picked up. */
-struct Library *SocketBase = NULL;
-static struct Task *rs_socket_owner;
-static void rs_selector_shutdown(void);
-/* BSD and DOS descriptors are separate namespaces in the named old v11.
- * Rust-owned socket handles carry a private tag. They are not raw BSD fds.
- * Only the library-opening task performs socket I/O. Foreign-task drops are
- * queued until its next socket operation or library shutdown. */
-#define RS_SOCKET_TAG 0x40000000
-struct rs_socket_slot { unsigned char live, pending; int fdflags, status; };
-static struct rs_socket_slot rs_socket_slots[FD_SETSIZE];
-static int rs_socket_tagged(int fd) { return fd >= RS_SOCKET_TAG; }
-static int rs_socket_index(int fd) {
-    if (!rs_socket_tagged(fd)) { errno = EBADF; return -1; }
-    int raw = fd - RS_SOCKET_TAG;
-    if (raw >= FD_SETSIZE ||
-        !rs_socket_slots[raw].live || rs_socket_slots[raw].pending) {
-        errno = EBADF; return -1;
-    }
-    return raw;
-}
-static int rs_socket_drain(void) {
-    for (int i = 0; i < FD_SETSIZE; i++) {
-        Forbid();
-        int pending = rs_socket_slots[i].pending;
-        Permit();
-        if (!pending) continue;
-        if (CloseSocket(i) < 0) { errno = Errno(); return -1; }
-        Forbid();
-        rs_socket_slots[i].pending = rs_socket_slots[i].live = 0;
-        Permit();
-    }
-    return 0;
-}
-static int rs_socket_ready(void) {
-    if (!SocketBase) { errno = ENETDOWN; return -1; }
-    if (FindTask(NULL) != rs_socket_owner) { errno = ENOTSUP; return -1; }
-    return rs_socket_drain();
-}
-static int rs_socket_wrap(int raw) {
-    if (raw < 0) { errno = Errno(); return -1; }
-    if (raw >= FD_SETSIZE) { CloseSocket(raw); errno = EMFILE; return -1; }
-    rs_socket_slots[raw] = (struct rs_socket_slot){1, 0, 0, O_RDWR};
-    return RS_SOCKET_TAG + raw;
-}
-extern STRPTR _ProgramName;
-
-static ULONG rs_open_sockets(void)
-{
-    rs_socket_owner = FindTask(NULL);
-    if ((SocketBase = OpenLibrary("bsdsocket.library", 4)) != NULL)
-        SocketBaseTags(SBTM_SETVAL(SBTC_ERRNOPTR(sizeof(errno))), (IPTR)&errno,
-                       SBTM_SETVAL(SBTC_LOGTAGPTR), (IPTR)_ProgramName,
-                       TAG_END);
-    return TRUE;
-}
-
-static void rs_close_sockets(void)
-{
-    if (SocketBase) rs_socket_drain();
-    rs_selector_shutdown();
-    if (SocketBase) {
-        CloseLibrary(SocketBase);
-        SocketBase = NULL;
-    }
-}
-
-ADD2INIT(rs_open_sockets, 10);
-ADD2EXIT(rs_close_sockets, 10);
-
-static int sockerr(int r) { if (r < 0) errno = Errno(); return r; }
-static long sockerrl(long r) { if (r < 0) errno = Errno(); return r; }
-#define NEEDSOCK if (rs_socket_ready() < 0) return -1
-#define SOCKET_FD(s) NEEDSOCK; int raw = rs_socket_index(s); if (raw < 0) return -1
-
-int rs_socket(int d, int t, int p) { NEEDSOCK; return rs_socket_wrap(socket(d, t, p)); }
-int rs_connect(int s, const struct sockaddr *a, socklen_t l) { SOCKET_FD(s); return sockerr(connect(raw, (struct sockaddr *)a, l)); }
-int rs_bind(int s, const struct sockaddr *a, socklen_t l) { SOCKET_FD(s); return sockerr(bind(raw, (struct sockaddr *)a, l)); }
-int rs_listen(int s, int b) { SOCKET_FD(s); return sockerr(listen(raw, b)); }
-int rs_accept(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); return rs_socket_wrap(accept(raw, a, l)); }
-long rs_send(int s, const void *b, size_t n, int f) { SOCKET_FD(s); return sockerrl(send(raw, b, n, f)); }
-long rs_recv(int s, void *b, size_t n, int f) { SOCKET_FD(s); return sockerrl(recv(raw, b, n, f)); }
-long rs_sendto(int s, const void *b, size_t n, int f, const struct sockaddr *a, socklen_t l) {
-    SOCKET_FD(s); return sockerrl(sendto(raw, b, n, f, (struct sockaddr *)a, l));
-}
-long rs_recvfrom(int s, void *b, size_t n, int f, struct sockaddr *a, socklen_t *l) {
-    SOCKET_FD(s); return sockerrl(recvfrom(raw, b, n, f, a, l));
-}
-int rs_shutdown(int s, int how) { SOCKET_FD(s); return sockerr(shutdown(raw, how)); }
-int rs_getsockname(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); return sockerr(getsockname(raw, a, l)); }
-int rs_getpeername(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); return sockerr(getpeername(raw, a, l)); }
-int rs_setsockopt(int s, int lv, int o, const void *v, socklen_t l) { SOCKET_FD(s); return sockerr(setsockopt(raw, lv, o, (void *)v, l)); }
-int rs_getsockopt(int s, int lv, int o, void *v, socklen_t *l) { SOCKET_FD(s); return sockerr(getsockopt(raw, lv, o, v, l)); }
-int rs_closesocket(int s) {
-    int raw = rs_socket_index(s); if (raw < 0) return -1;
-    if (FindTask(NULL) != rs_socket_owner) {
-        Forbid(); rs_socket_slots[raw].pending = 1; Permit(); return 0;
-    }
-    int rc = sockerr(CloseSocket(raw));
-    if (rc == 0) rs_socket_slots[raw].live = 0;
-    return rc;
-}
+#include "socket_aros.inc"
 
 /* --- flock ----------------------------------------------------------------
  * posixc's flock() is a named exec SignalSemaphore per file path, "FLOCK(path)"
@@ -374,7 +267,7 @@ int rs_fd_ioctl(int fd, unsigned long request, ...) {
     if ((uint32_t)request == (uint32_t)FIOCLEX || (uint32_t)request == (uint32_t)FIONCLEX) {
         int flags = (uint32_t)request == (uint32_t)FIOCLEX ? FD_CLOEXEC : 0;
         if (!rs_socket_tagged(fd)) { RS_FS(int, -1, fcntl(fd, F_SETFD, flags)); }
-        SOCKET_FD(fd); rs_socket_slots[raw].fdflags = flags; return 0;
+        SOCKET_FD(fd); slot->fdflags = flags; return 0;
     }
     /* Other zero-sized requests have no supported contract here. Do not read
        a nonexistent variadic argument to reject one. */
@@ -386,9 +279,9 @@ int rs_fd_ioctl(int fd, unsigned long request, ...) {
     /* IoctlSocket's AROS library boundary expects a canonical LONG request,
        including sign extension for _IOW requests such as FIONBIO. */
     LONG command = (LONG)(int32_t)(uint32_t)request;
-    int rc = sockerr(IoctlSocket(raw, command, arg));
+    int rc = rs_net_result(net, IoctlSocket(raw, command, arg));
     if (rc == 0 && (uint32_t)request == (uint32_t)FIONBIO)
-        rs_socket_slots[raw].status = O_RDWR | (*(int *)arg ? O_NONBLOCK : 0);
+        slot->status = O_RDWR | (*(int *)arg ? O_NONBLOCK : 0);
     return rc;
 }
 #ifndef RS_AROS_ABIV1
@@ -427,11 +320,11 @@ int rs_fd_fcntl(int fd, int cmd, ...) {
     }
     SOCKET_FD(fd);
     switch (cmd) {
-    case F_GETFD: return rs_socket_slots[raw].fdflags;
+    case F_GETFD: return slot->fdflags;
     case F_SETFD:
         if (arg & ~FD_CLOEXEC) { errno = EINVAL; return -1; }
-        rs_socket_slots[raw].fdflags = arg; return 0;
-    case F_GETFL: return rs_socket_slots[raw].status;
+        slot->fdflags = arg; return 0;
+    case F_GETFL: return slot->status;
     case F_SETFL: {
         if (arg & ~(O_RDWR | O_NONBLOCK)) { errno = ENOTSUP; return -1; }
         int nonblocking = !!(arg & O_NONBLOCK);
@@ -450,7 +343,7 @@ int rs_fd_fstat(int fd, struct stat *st) {
     }
 #endif
     if (rs_socket_tagged(fd)) {
-        if (rs_socket_index(fd) < 0) return -1;
+        if (!rs_socket_slot(fd)) return -1;
         memset(st, 0, sizeof *st); st->st_mode = S_IFSOCK | S_IRUSR | S_IWUSR; return 0;
     }
     RS_FS(int, -1, fstat(fd, st));
@@ -459,7 +352,7 @@ int rs_fd_isatty(int fd) {
 #ifdef RS_AROS_ABIV1
     if (rs_stream_tagged(fd)) { if (rs_stream_open(fd)) errno = ENOTTY; return 0; }
 #endif
-    if (rs_socket_tagged(fd)) { if (rs_socket_index(fd) >= 0) errno = ENOTTY; return 0; }
+    if (rs_socket_tagged(fd)) { if (rs_socket_slot(fd)) errno = ENOTTY; return 0; }
     return isatty(fd);
 }
 int rs_fd_dup(int fd) {
@@ -472,31 +365,6 @@ int rs_fd_dup2(int fd, int target) {
     if (!rs_socket_tagged(fd) && !rs_socket_tagged(target)) { RS_FS(int, -1, dup2(fd, target)); }
     errno = ENOTSUP; return -1;
 }
-/* This bsdsocket.library has no getaddrinfo; resolve IPv4 names with
- * gethostbyname and build a single-entry addrinfo list. */
-#include <netinet/in.h>
-#include <stdlib.h>
-struct rs_addrinfo { long flags, family, socktype, protocol; size_t addrlen; char *canon; struct sockaddr *addr; struct rs_addrinfo *next; };
-int rs_getaddrinfo(const char *node, const char *service, const struct rs_addrinfo *hints, struct rs_addrinfo **res) {
-    if (rs_socket_ready() < 0) return 11 /* EAI_SYSTEM */;
-    struct sockaddr_in *sin = calloc(1, sizeof *sin);
-    struct rs_addrinfo *ai = calloc(1, sizeof *ai);
-    if (!sin || !ai) { free(sin); free(ai); return 10 /* EAI_MEMORY */; }
-    sin->sin_len = sizeof *sin; sin->sin_family = AF_INET;
-    sin->sin_port = htons(service ? (unsigned short)atoi(service) : 0);
-    if (!node) sin->sin_addr.s_addr = htonl(INADDR_ANY);
-    else if ((sin->sin_addr.s_addr = inet_addr((char *)node)) == 0xFFFFFFFFu && strcmp(node, "255.255.255.255") != 0) {
-        struct hostent *he = gethostbyname((char *)node);
-        if (!he || he->h_addrtype != AF_INET) { free(sin); free(ai); return 8 /* EAI_NONAME */; }
-        memcpy(&sin->sin_addr, he->h_addr_list[0], sizeof sin->sin_addr);
-    }
-    ai->family = AF_INET; ai->socktype = hints ? hints->socktype : SOCK_STREAM;
-    ai->protocol = hints ? hints->protocol : 0; ai->addrlen = sizeof *sin; ai->addr = (struct sockaddr *)sin;
-    *res = ai; return 0;
-}
-void rs_freeaddrinfo(struct rs_addrinfo *a) { while (a) { struct rs_addrinfo *n = a->next; free(a->addr); free(a); a = n; } }
-const char *gai_strerror(int e) { (void)e; return "name resolution failed"; }
-int rs_gethostname(char *b, size_t n) { if (!SocketBase) { strncpy(b, "aros", n); return 0; } NEEDSOCK; return sockerr(gethostname(b, n)); }
 int socketpair(int d, int t, int p, int sv[2])                       { (void)d;(void)t;(void)p;(void)sv; ENOSYS_RET; }
 
 /* --- *at family, AT_FDCWD only ------------------------------------------ */
@@ -686,14 +554,16 @@ int poll(struct rs_pollfd *fds, unsigned long n, int timeout) {
             return rs_poll_handle(&fds[last], timeout);
         }
     }
-    if (rs_socket_ready() < 0) return -1;
+    NEEDSOCK;
     fd_set r, w, e; FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&e);
     int max = -1, invalid = 0;
     for (unsigned long i = 0; i < n; i++) {
         fds[i].revents = 0;
         if (fds[i].fd < 0) continue;
-        int raw = rs_socket_index(fds[i].fd);
-        if (raw < 0) { fds[i].revents = 0x20; invalid++; continue; }
+        struct rs_socket_slot *slot = rs_socket_slot(fds[i].fd);
+        if (!slot) { fds[i].revents = 0x20; invalid++; continue; }
+        if (slot->net != net) { errno = ENOTSUP; return -1; }
+        int raw = slot->raw;
         /* This adapter accepts socket IN/OUT readiness only. An empty
            mask leaves a registered socket idle, as used by edge-triggered
            selectors until they rearm it. */
@@ -704,15 +574,18 @@ int poll(struct rs_pollfd *fds, unsigned long n, int timeout) {
     }
     if (invalid) timeout = 0;
     struct timeval tv; tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000;
-    int rc = WaitSelect(max + 1, &r, &w, &e, timeout < 0 ? NULL : &tv, NULL);
-    if (rc < 0) { errno = Errno(); return -1; }
+    int rc = rs_net_result(net, WaitSelect(max + 1, &r, &w, &e, timeout < 0 ? NULL : &tv, NULL));
+    if (rc < 0) return -1;
     int cnt = invalid;
     for (unsigned long i = 0; i < n; i++) {
         if (fds[i].fd < 0 || fds[i].revents) continue;
-        int raw = rs_socket_index(fds[i].fd);
-        if (raw < 0) { fds[i].revents = 0x20; cnt++; continue; }
-        if ((fds[i].events & 0x1) && FD_ISSET(raw, &r)) fds[i].revents |= 0x1;
-        if ((fds[i].events & 0x4) && FD_ISSET(raw, &w)) fds[i].revents |= 0x4;
+        struct rs_socket_slot *slot = rs_socket_slot(fds[i].fd);
+        if (!slot) { fds[i].revents = 0x20; cnt++; continue; }
+        if ((fds[i].events & 0x1) && FD_ISSET(slot->raw, &r)) fds[i].revents |= 0x1;
+        if ((fds[i].events & 0x4) && FD_ISSET(slot->raw, &w)) {
+            fds[i].revents |= 0x4;
+            if (rs_connect_failed(slot)) fds[i].revents |= 0x8 | 0x10; /* POLLERR, POLLHUP */
+        }
         if (fds[i].revents) cnt++;
     }
     return cnt;

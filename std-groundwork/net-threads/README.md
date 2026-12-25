@@ -1,0 +1,36 @@
+# Networking from any thread
+
+`netthreads` checks sockets and name lookups of `std`, and with the feature
+`tokio` of Tokio, on the startup thread and on others. How sockets behave
+there depends on the TCP/IP stack; [docs/networking.md](../../docs/networking.md)
+describes the two arrangements.
+
+## Build
+
+```sh
+export AROS_GCC=... AROS_SDK=... AROS_RUST_TOOLCHAIN=...
+./build.sh v1|v11|raspi NEW_DIRECTORY [CRATES]
+```
+
+`AROS_RUST_TOOLCHAIN` is a toolchain made by `tools/common-sysroot.py`.
+`CRATES` is a directory with the sources of mio 1.2.1, socket2 0.6.5 and
+tokio 1.54.1 with AROS support, as `mio-1.2.1`, `socket2-0.6.5` and
+`tokio-1.54.1`; without it only `std` is tested. The mio source has to use the
+`libc` crate of this repository.
+
+## Run
+
+```
+Stack 2000000
+netthreads [--log FILE] [--churn COUNT] [--leave] [HOST ...]
+```
+
+`HOST` names are looked up, and a page is fetched from each over HTTP;
+without one the test stays on the loopback interface. `--churn` is the number
+of threads made one after another (80). `--leave` ends the program while
+other threads are still waiting on sockets; it must return to the Shell.
+`--log` appends every line to `FILE`.
+
+The first line is `MODE Shared` or `MODE PerThread`. Then come `STEP` before
+and `PASS` or `FAIL` after each case, and at the end `NETTHREADS PASS`
+(return code 0) or `NETTHREADS FAIL` (20).

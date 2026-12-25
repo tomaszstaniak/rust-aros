@@ -80,7 +80,8 @@ stays reviewable:
 Beyond the measured bindings, `csrc/compat.c` provides what std links against
 and the SDK lacks: sockets over `bsdsocket.library` (called through the
 library base, so C has to do it), `getaddrinfo` over `gethostbyname` (this
-bsdsocket has no `getaddrinfo`), the `*at()` family for `AT_FDCWD`, `poll` over
+bsdsocket has no `getaddrinfo`; `../../docs/networking.md` describes sockets
+and threads), the `*at()` family for `AT_FDCWD`, `poll` over
 `WaitSelect` (sockets only), `pread`/`pwrite`/`readv`, `strerror_r`, and
 ENOSYS stubs for `chroot`, `mkfifo`, `setpgid`, `setgroups`, `socketpair`.
 
@@ -89,7 +90,7 @@ opens the library at startup without insisting: referencing the SDK's
 `SocketBase` pulls `net.lib`'s autoinit, which shows "Unable to open
 bsdsocket.library version 4 or later" and exits, so every std program needed
 a running TCP/IP stack just to start. Without a stack, socket calls now fail
-with `ENETDOWN`. A stack started after the program is not picked up.
+with `ENETDOWN`.
 
 `libc-aros` links `crt` before `net` for the same reason: `net.lib` has its
 own `strerror`, which asks `bsdsocket.library` through `SocketBase` and
@@ -117,7 +118,7 @@ was verified by hand before trusting it.
   installed sysroots still contain the clock/random implementation. Runtime
   scope and getrandom 0.3's explicit custom backend are described in
   `../entropy-std/README.md`. Other getrandom versions are not implicitly supported.
-* `poll` only works on sockets. `std::net` timeouts use it; nothing else does.
+* `poll` works on sockets, or on one console or file handle, not on both at once.
 * `mmap` is emulated: anonymous maps are allocations, read-only file maps are
   reads, and writable shared file maps are refused. `mprotect` enforces
   nothing and refuses anything but read/write.

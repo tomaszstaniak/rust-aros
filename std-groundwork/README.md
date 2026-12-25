@@ -134,6 +134,7 @@ needs no fork of the compiler itself.
 | `libc-test/` | Runtime validation; `cargo +nightly run --release`. |
 | `probe/` | Layout and constant extraction (DWARF + preprocessor). |
 | `net-test/` | TCP over bsdsocket.library from Rust, with the C glue it needs. |
+| `net-threads/` | Sockets, name lookups and Tokio on several threads. |
 | `process-test/` | Child processes with captured output and exit codes via SystemTagList. |
 
 Requires the target definition and runtime crate from `../rust-aros`.
