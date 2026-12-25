@@ -1,7 +1,7 @@
 //! std regressions on AROS: files, processes, threads, networking, streams
 //! and the terminal. Each case runs on its own; a watchdog ends a hung run.
 //!
-//! stdreg [--tty yes|no] [--net] [--log FILE] [DIR]
+//! stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]
 //!   --tty   what stdout must be (a console, or redirected to a file)
 //!   --net   a loopback TCP/IP stack is required (otherwise SKIP)
 //!   --log   also append every line to FILE, opened and closed per line, so
@@ -17,7 +17,7 @@ use std::{
     env, fs,
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     net::{TcpListener, TcpStream, UdpSocket},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{mpsc, Arc, Barrier, Condvar, Mutex, OnceLock, RwLock},
     thread,
@@ -169,11 +169,10 @@ fn files(r: &mut Report, root: &Path) -> io::Result<()> {
         .collect::<io::Result<_>>()?;
     r.check("files.read_dir", names == ["e", "x", "y", "z"].map(String::from).into(), format!("{names:?}"));
     let canon = fs::canonicalize(root.join("d/e"))?;
-    r.known(
+    r.check(
         "files.canonicalize",
         canon.is_absolute() && canon.ends_with("d/e") && canon.is_dir(),
         format!("{canon:?}"),
-        &[("v1", "PORT", "with -nix posixc returns a Unix name; std's ABIv1 DOS path grammar does not take it as absolute")],
     );
     r.check(
         "files.missing_not_found",
@@ -193,8 +192,48 @@ fn files(r: &mut Report, root: &Path) -> io::Result<()> {
     drop((l1, l2));
     fs::remove_dir_all(root.join("d"))?;
     r.check("files.remove_dir_all", !root.join("d").exists(), "tree left");
-    let t = env::temp_dir();
-    say!("NOTE files.temp_dir {t:?}");
+    Ok(())
+}
+
+/// std's path rules and the names the C library gives must be of one kind:
+/// the target's path profile (docs/profiles.md).
+fn paths(r: &mut Report, _: &Path) -> io::Result<()> {
+    let dos = cfg!(aros_paths = "dos");
+    say!("NOTE paths.profile {}", if dos { "dos" } else { "unix" });
+    r.check("paths.dos_name", Path::new("T:x").is_absolute() == dos, "is_absolute");
+    r.check("paths.unix_name", Path::new("/T/x").is_absolute() != dos, "is_absolute");
+    let temp = env::temp_dir();
+    r.check("paths.temp_dir", temp.is_absolute() && temp.is_dir(), format!("{temp:?}"));
+    let file = temp.join("stdreg-paths");
+    fs::write(&file, b"x")?;
+    let canon = fs::canonicalize(&file)?;
+    r.check(
+        "paths.canonicalize",
+        canon.is_absolute() && canon.parent().is_some_and(Path::is_dir) && fs::read(&canon)? == b"x",
+        format!("{file:?} -> {canon:?}"),
+    );
+    fs::remove_file(&file)?;
+    let before = env::current_dir()?;
+    r.check("paths.current_dir", before.is_absolute() && before.is_dir(), format!("{before:?}"));
+    env::set_current_dir(&temp)?;
+    let there = env::current_dir()?;
+    env::set_current_dir(&before)?;
+    r.check(
+        "paths.set_current_dir",
+        fs::canonicalize(&there)? == fs::canonicalize(&temp)? && env::current_dir()? == before,
+        format!("{there:?}"),
+    );
+    let me = env::current_exe()?;
+    r.check("paths.current_exe", me.is_absolute() && me.is_file(), format!("{me:?}"));
+    // The program and its directory by their canonical names.
+    let program = fs::canonicalize(&me)?;
+    let out = Command::new(&program).args(["--child", "cwd"]).current_dir(&temp).output()?;
+    let seen = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    r.check(
+        "paths.command",
+        out.status.success() && seen.is_absolute() && fs::canonicalize(&seen)? == fs::canonicalize(&temp)?,
+        format!("{program:?} in {temp:?}: {out:?}"),
+    );
     Ok(())
 }
 
@@ -516,17 +555,18 @@ fn main() {
     if args.first().map(String::as_str) == Some("--child") {
         child(&args[1..]);
     }
-    let (mut tty, mut need_net, mut base) = (None, false, None);
+    let (mut tty, mut need_net, mut base, mut only) = (None, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--tty" => tty = it.next().map(|v| v == "yes"),
             "--net" => need_net = true,
+            "--only" => only = it.next().cloned(),
             "--log" => {
                 let _ = LOG.set(it.next().map(Into::into).unwrap_or_default());
             }
             s if s.starts_with("--") => {
-                say!("usage: stdreg [--tty yes|no] [--net] [--log FILE] [DIR]");
+                say!("usage: stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]");
                 std::process::exit(10)
             }
             _ => base = Some(a.clone()),
@@ -554,14 +594,19 @@ fn main() {
         std::process::exit(20)
     }
     say!("root {root:?}");
-    let cases: [(&str, Case); 4] = [("files", files), ("threads", threads), ("process", process), ("streams", streams)];
+    let cases: [(&str, Case); 5] = [("files", files), ("paths", paths), ("threads", threads), ("process", process), ("streams", streams)];
+    let wanted = |name: &str| only.as_deref().is_none_or(|o: &str| o == name);
     for (name, f) in cases {
-        run_case(&mut r, &root, name, f);
+        if wanted(name) {
+            run_case(&mut r, &root, name, f);
+        }
     }
-    say!("== net");
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = ("net".into(), Some(Instant::now()));
-    if let Err(e) = net(&mut r, &root, need_net) {
-        r.check("net", false, format!("case stopped: {e}"));
+    if wanted("net") {
+        say!("== net");
+        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = ("net".into(), Some(Instant::now()));
+        if let Err(e) = net(&mut r, &root, need_net) {
+            r.check("net", false, format!("case stopped: {e}"));
+        }
     }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), None);
     DONE.store(true, std::sync::atomic::Ordering::SeqCst);

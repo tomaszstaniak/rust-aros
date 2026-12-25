@@ -29,7 +29,9 @@
     ]
   },
   "pre-link-args": {
-    "gnu-cc": []
+    "gnu-cc": [
+      "-nix"
+    ]
   },
   "relocation-model": "static",
   "static-position-independent-executables": false,

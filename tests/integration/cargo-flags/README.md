@@ -27,8 +27,9 @@ compilers and SDKs of the three targets:
 
 Cargo works offline, so `libc` and `cc` have to be in `CARGO_HOME` at the
 versions of `ws/Cargo.lock` (`cargo fetch` there once). The first run copies
-the toolchain's std sources to `WORK_DIRECTORY` and adds a check for the path
-profile to the copy (`guard-std.py`); the toolchain is not changed. All cases
+the toolchain's std sources to `WORK_DIRECTORY` and adds a switch to the copy
+that turns off the path check of std's build script (`guard-std.py`), so both
+of its checks are tested; the toolchain is not changed. All cases
 take a few minutes and up to 6 GB of memory.
 
 | Cases | What they check |

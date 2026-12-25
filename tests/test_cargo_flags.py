@@ -176,6 +176,10 @@ class Link(unittest.TestCase):
     def test_states(self):
         for text, status, want in ((self.START + '1 T __nixmain\n2 D __main_function_ptr', 0, 'nix'),
                                    (self.START + '2 V __main_function_ptr', 0, 'no-nix'),
+                                   (self.START + '1 T __nixmain\n2 D __main_function_ptr\n3 R __aros_std_paths_unix', 0, 'nix'),
+                                   (self.START + '2 V __main_function_ptr\n3 R __aros_std_paths_dos', 0, 'no-nix'),
+                                   (self.START + '1 T __nixmain\n2 D __main_function_ptr\n3 R __aros_std_paths_dos', 0, 'mixed'),
+                                   (self.START + '2 V __main_function_ptr\n3 R __aros_std_paths_unix', 0, 'mixed'),
                                    (self.START + '2 D __main_function_ptr', 0, 'undetermined'),
                                    (self.START + '1 T __nixmain\n2 V __main_function_ptr', 0, 'undetermined'),
                                    ('1 T __nixmain', 0, 'undetermined'), ('', 0, 'undetermined'), ('', 1, 'undetermined')):
@@ -183,7 +187,7 @@ class Link(unittest.TestCase):
                 nm = self.nm(text, status)
                 state, reason = cf.link_state(nm, 'x')
                 self.assertEqual(state, want)
-                self.assertEqual(bool(reason), want == 'undetermined')
+                self.assertEqual(bool(reason), want in ('undetermined', 'mixed'))
                 for profile, right in ((UNIX, 'nix'), (DOS, 'no-nix')):
                     if want == right:
                         self.assertEqual(cf.require_link(profile, nm, 'x'), 'pass')

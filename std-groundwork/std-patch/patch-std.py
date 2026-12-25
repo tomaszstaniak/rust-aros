@@ -17,7 +17,7 @@ def edit(rel, fn):
     s = open(p).read()
     t = fn(s)
     if t == s:
-        print(f"  (no change) {rel}")
+        sys.exit(f"  {rel}: an edit found nothing to change; std differs from the supported version")
     else:
         open(p, "w").write(t)
         print(f"  patched {rel}")
@@ -263,6 +263,24 @@ def mutex_errorcheck_aros(s):
         "            #[cfg(target_os = \"aros\")]\n            let kind = libc::PTHREAD_MUTEX_ERRORCHECK;\n"
         "            cvt_nz(libc::pthread_mutexattr_settype(attr.0.get(), kind)).unwrap();", 1)
 edit("sys/pal/unix/sync/mutex.rs", mutex_errorcheck_aros)
+
+# 14. temp_dir without TMPDIR: AROS has the assign T:, no /tmp. aros_paths names
+#     the path profile (docs/profiles.md); without one, as in a std copy made
+#     by make-std-toolchain.sh alone, names are Unix ones and posixc's -nix
+#     mode reads /T as T:.
+def temp_dir_aros(s):
+    anchor = '            target_os = "android" => PathBuf::from("/data/local/tmp"),\n'
+    assert s.count(anchor) == 1, "temp_dir changed shape"
+    return s.replace(anchor, anchor +
+        '            all(target_os = "aros", aros_paths = "dos") => PathBuf::from("T:"),\n'
+        '            target_os = "aros" => PathBuf::from("/T"),\n')
+edit("sys/paths/unix.rs", temp_dir_aros)
+
+def aros_paths_cfg(s):
+    anchor = "    'cfg(target_has_reliable_f16)',\n"
+    assert s.count(anchor) == 1, "std's check-cfg list changed"
+    return s.replace(anchor, "    'cfg(aros_paths, values(\"unix\", \"dos\"))',\n" + anchor)
+edit("../Cargo.toml", aros_paths_cfg)
 
 # Every step above has succeeded.
 open(marker, "w").write("aros std patch applied\n")

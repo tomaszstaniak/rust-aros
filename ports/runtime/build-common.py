@@ -95,14 +95,14 @@ def main():
         objects.append(str(deadline))
     target['linker']=str(out/'linker')
     target['no-default-libraries']=False
-    target['pre-link-args']={'gnu-cc':['--sysroot='+manifest['sdk']]+objects}
+    target['pre-link-args']={'gnu-cc':['--sysroot='+manifest['sdk'],*sysroot_contract.link_flags(profile)]+objects}
     target['late-link-args']={'gnu-cc':(['-lpthread'] if arm else ['-lcrt','-lnet','-lpthread'])+
                               (['-Wl,--wrap=pthread_cond_timedwait'] if a.case=='parking' else [])}
     common.write_linker(out/'linker',manifest['cc'])
     target_file=out/(profile+'.json');target_file.write_text(json.dumps(target,indent=2)+'\n')
     env=dict(os.environ,RUSTC=str(sysroot/'bin/rustc'),AROS_GCC=manifest['cc'],AROS_AR=manifest['ar'],
              AROS_SDK=manifest['sdk'],RPI_SDK=manifest['sdk'],RUNTIME_RUN_ID=out.name,
-             RUNTIME_PARKER='generic' if arm else 'unix')
+             RUNTIME_PARKER='generic' if arm else 'unix',**sysroot_contract.rustflags_env(profile))
     if a.progress_prefix:
         env['RUNTIME_PROGRESS_PREFIX']=a.progress_prefix
     env['PATH']=str(sysroot/'bin')+os.pathsep+env.get('PATH','')

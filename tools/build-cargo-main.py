@@ -49,7 +49,7 @@ def main():
     target = json.loads((build / f'{profile}.json').read_text())
     target['no-default-libraries'] = False
     target['linker'] = str(out / 'linker')
-    target['pre-link-args'] = {'gnu-cc': ['--sysroot=' + manifest['sdk']]}
+    target['pre-link-args'] = {'gnu-cc': ['--sysroot=' + manifest['sdk'], *sysroot_contract.link_flags(profile)]}
     if arm:
         objects = sorted(build.glob('aros_*_glue.o'))
         if len(objects) != 7:
@@ -64,7 +64,8 @@ def main():
     spec = out / f'{profile}.json'
     spec.write_text(json.dumps(target, indent=2) + '\n')
     env = dict(os.environ, RUSTC=str(sysroot / 'bin/rustc'), AROS_GCC=manifest['cc'],
-               AROS_AR=manifest['ar'], AROS_SDK=manifest['sdk'], RPI_SDK=manifest['sdk'])
+               AROS_AR=manifest['ar'], AROS_SDK=manifest['sdk'], RPI_SDK=manifest['sdk'],
+               **sysroot_contract.rustflags_env(profile))
     if any(os.environ.get(key) for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')):
         parser.error('clear ambient Rust flags and wrappers')
     env['PATH'] = str(sysroot / 'bin') + os.pathsep + env.get('PATH', '')

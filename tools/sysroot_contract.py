@@ -1,12 +1,24 @@
-"""Versioned source identity for the private shared AROS sysroot."""
+"""Versioned identity and target profiles of the shared AROS sysroot."""
 import hashlib
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cargo_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER = 'rustc 1.100.0-nightly (0dfb098f3 2026-08-31)'
 PAL = '2e2845efb6aaa111b5a26c9685e96d08fad340f4'
-PROFILES = ['aarch64-v1-raspi', 'aarch64-v1-raspi-unix', 'x86_64-v11', 'x86_64-v1-pc']
+# Target file name -> path profile. A DOS profile's name ends in -dos; std's
+# build.rs relies on it. `None`: the imported AArch64 PAL with its own paths.
+PROFILES = {
+    'x86_64-v1-pc': 'unix',
+    'x86_64-v1-pc-dos': 'dos',
+    'x86_64-v11': 'unix',
+    'aarch64-v1-raspi-unix': 'unix',
+    'aarch64-v1-raspi': None,
+}
 SOURCE = 'lib/rustlib/src/rust'
 
 
@@ -23,10 +35,30 @@ def digest_tree(root):
     return digest.hexdigest()
 
 
+def backends():
+    entries = {}
+    for name, paths in PROFILES.items():
+        profile = cargo_flags.PROFILES.get(paths)
+        entries[name] = dict(paths=paths, nix=profile.nix if profile else None,
+                             rustflags=list(profile.rustflags) if profile else [])
+    return entries
+
+
+def link_flags(name):
+    """What the profile adds to a program's link."""
+    return ['-nix'] if backends()[name]['nix'] else []
+
+
+def rustflags_env(name):
+    """The profile's rustc flags as Cargo's environment variable."""
+    flags = backends()[name]['rustflags']
+    return {'CARGO_ENCODED_RUSTFLAGS': cargo_flags.encode(flags)} if flags else {}
+
+
 def inputs(root=ROOT):
     files = [root / name for name in (
-        'tools/common-sysroot.py', 'tools/jonx-sysroot.py', 'tools/sysroot_contract.py',
-        'profiles/aarch64-v1-raspi.json', 'profiles/aarch64-v1-raspi-unix.json', 'profiles/x86_64-v1-pc.json', 'x86_64-aros.json.in')]
+        'tools/common-sysroot.py', 'tools/jonx-sysroot.py', 'tools/sysroot_contract.py', 'tools/cargo_flags.py',
+        *(f'profiles/{name}.json' for name in PROFILES))]
     for name in ('patches/jonx', 'std-groundwork/std-patch', 'std-groundwork/libc-aros'):
         files += [p for p in (root / name).rglob('*') if p.is_file()
                   and not any(part in ('target', '__pycache__') for part in p.parts)]
@@ -35,7 +67,7 @@ def inputs(root=ROOT):
 
 
 def identity(root=ROOT):
-    return dict(schema=1, compiler=COMPILER, jonx=PAL, backends=PROFILES,
+    return dict(schema=2, compiler=COMPILER, jonx=PAL, backends=backends(),
                 native_sockets='disabled', adaptations=inputs(root))
 
 

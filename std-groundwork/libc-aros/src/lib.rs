@@ -614,7 +614,9 @@ pub const IP_MULTICAST_LOOP: c_int = 11;
 pub const IP_ADD_MEMBERSHIP: c_int = 12;
 pub const IP_DROP_MEMBERSHIP: c_int = 13;
 pub const IPV6_MULTICAST_LOOP: c_int = 11;
-pub const IPV6_V6ONLY: c_int = 27;
+// The SDKs define few IPV6_* options, std needs their names. IPV6_V6ONLY has
+// the ABIv11 header's value there; the others are BSD's.
+pub const IPV6_V6ONLY: c_int = if cfg!(target_abi = "abiv1") { 27 } else { 26 };
 pub const IPV6_ADD_MEMBERSHIP: c_int = 12;
 pub const IPV6_DROP_MEMBERSHIP: c_int = 13;
 pub const SO_REUSEADDR: c_int = 4;
@@ -725,7 +727,6 @@ pub const AF_UNSPEC: c_int = 0;
 pub const IPPROTO_ICMP: c_int = 1;
 #[cfg(target_abi = "abiv1")]
 pub const IPPROTO_ICMPV6: c_int = 58;
-#[cfg(target_abi = "abiv1")]
 pub const IPV6_MULTICAST_HOPS: c_int = 10;
 #[cfg(target_abi = "abiv1")]
 pub const IPV6_MULTICAST_IF: c_int = 9;
@@ -733,7 +734,6 @@ pub const IPV6_MULTICAST_IF: c_int = 9;
 pub const IPV6_RECVHOPLIMIT: c_int = 37;
 #[cfg(target_abi = "abiv1")]
 pub const IPV6_RECVTCLASS: c_int = 57;
-#[cfg(target_abi = "abiv1")]
 pub const IPV6_UNICAST_HOPS: c_int = 4;
 #[cfg(target_abi = "abiv1")]
 pub const IP_ADD_SOURCE_MEMBERSHIP: c_int = 25;

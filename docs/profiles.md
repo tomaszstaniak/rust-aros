@@ -1,21 +1,65 @@
 # Target profiles
 
-`profiles/` holds the target definitions for AROS ABIv1 (mainline). The
-ABIv11 definition is written by `setup.sh`; see the README.
+`profiles/` holds the target definitions for programs with `std`. The
+`no_std` definition is written by `setup.sh`; see the README.
 
-| Profile | Use |
-|---|---|
-| `x86_64-v1-pc.json` | `std` on x86_64 ABIv1 as a unix target |
-| `aarch64-v1-raspi-unix.json` | `std` on the Raspberry Pi as a unix target |
-| `aarch64-v1-raspi.json` | Raspberry Pi with the imported AArch64 PAL and its C bridge |
+| Profile | Target | Path names |
+|---|---|---|
+| `x86_64-v1-pc` | x86_64 ABIv1 | Unix |
+| `x86_64-v1-pc-dos` | x86_64 ABIv1 | AmigaDOS |
+| `x86_64-v11` | x86_64 ABIv11 | Unix |
+| `aarch64-v1-raspi-unix` | Raspberry Pi AArch64 ABIv1 | Unix |
+| `aarch64-v1-raspi` | Raspberry Pi with the imported AArch64 PAL and its C bridge | the PAL's own |
+
+## Path names
+
+Two things decide how a program sees path names, and they must agree: the
+rules of `std::path`, and whether the C library translates names (`-nix` at
+the link). A path profile fixes both.
+
+| | Unix | AmigaDOS |
+|---|---|---|
+| `Path` rules | `/RAM/dir/x` is absolute | `RAM:dir/x` is absolute |
+| Names from `current_dir`, `canonicalize` | `/RAM/dir/x` | `RAM:dir/x` |
+| `temp_dir` without `TMPDIR` | `/T` | `T:` |
+| Link option | `-nix` | none |
+| `cfg` for crates | `aros_paths = "unix"` | `aros_paths = "dos"` |
+
+Use the Unix profile for ported programs that build paths by hand, join with
+`/` or test for a leading `/`. Use the AmigaDOS profile when users type and
+read AROS names and the program handles volumes itself. In the Unix profile a
+name typed as `RAM:dir/x` still opens, but `is_absolute()` is false for it.
+
+`std::process::Command` accepts names of the program's own profile, for the
+program and for `current_dir`.
+
+The profile is separate from the ABI. Crates that depend on the form of names
+should test `aros_paths`, not `target_abi`.
+
+A build whose flag and target file disagree stops in `std`'s build script,
+and so does one without the flag. Each profile has its own target name and
+therefore its own directory below Cargo's target directory.
 
 ## Building with a profile
 
-A profile needs the `std` sysroot made by
-`std-groundwork/std-patch/make-std-toolchain.sh` and a C toolchain and SDK
-from the same AROS build. `acceptance/README.md` shows the full commands
-for each profile; `std-groundwork/std-patch/README.md` describes the sysroot
-and the known gaps of `std`.
+A profile needs the sysroot made by `tools/common-sysroot.py` and a C
+toolchain and SDK from the same AROS build:
+
+```sh
+python3 tools/aros-cargo.py x86_64-v1-pc --toolchain my-aros-toolchain \
+    --cc /path/to/x86_64-aros-gcc --sdk /path/to/Developer --out build/aros \
+    -- build --release
+python3 tools/aros-cargo.py x86_64-v1-pc --nm /path/to/x86_64-aros-nm --check PROGRAM
+```
+
+The first command writes the target file for this machine, composes the rustc
+flags and runs cargo; `--flag` adds the application's own rustc arguments
+(`cargo-flags.md`). The second checks that a program was linked for the
+profile; run it before symbols are stripped. Build systems that call cargo
+themselves can use `tools/cargo_flags.py`.
+
+A sysroot made by `make-std-toolchain.sh` alone has Unix path rules only and
+no profile check; link its programs with `-nix`.
 
 ## Unix std on AArch64
 

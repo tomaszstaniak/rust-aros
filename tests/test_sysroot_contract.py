@@ -51,7 +51,22 @@ class SysrootContractTests(unittest.TestCase):
         self.mutate(lambda data: data.update(jonx='0' * 40))
 
     def test_wrong_profile(self):
-        self.mutate(lambda data: data.update(backends=['x86_64-v11']))
+        self.mutate(lambda data: data['backends'].pop('aarch64-v1-raspi'))
+
+    def test_changed_path_profile(self):
+        self.mutate(lambda data: data['backends']['x86_64-v1-pc'].update(paths='dos'))
+
+    def test_first_schema(self):
+        self.mutate(lambda data: data.update(schema=1, backends=['aarch64-v1-raspi']))
+
+    def test_target_files_follow_the_path_profiles(self):
+        for name, entry in contract.backends().items():
+            with self.subTest(name):
+                target = json.loads((ROOT / f'profiles/{name}.json').read_text())
+                link = target.get('pre-link-args', {}).get('gnu-cc', [])
+                self.assertEqual('-nix' in link, bool(entry['nix']))
+                self.assertEqual(name.endswith('-dos'), entry['paths'] == 'dos')
+                self.assertNotEqual(target.get('pre-link-args', {}).get('gnu-cc'), [], 'rustc does not load an empty list')
 
     def test_stale_adaptations(self):
         self.mutate(lambda data: data.update(adaptations={}))

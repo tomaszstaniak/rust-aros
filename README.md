@@ -24,9 +24,9 @@ plan a project around either path.
 
 | Target | Target definition |
 |---|---|
-| AROS x86_64 ABIv11 | `x86_64-aros.json`, written by `setup.sh` from `x86_64-aros.json.in` |
-| AROS x86_64 ABIv1 (mainline) | `x86_64-aros.json` from `setup.sh` with a mainline SDK (`no_std`); `profiles/x86_64-v1-pc.json` (`std` as a unix target) |
-| AROS Raspberry Pi AArch64 ABIv1 | `profiles/aarch64-v1-raspi-unix.json` (std as a unix target); `profiles/aarch64-v1-raspi.json` |
+| AROS x86_64 ABIv11 | `no_std`: `x86_64-aros.json`, written by `setup.sh`; `std`: `profiles/x86_64-v11.json` |
+| AROS x86_64 ABIv1 (mainline) | `no_std`: `x86_64-aros.json` from `setup.sh` with a mainline SDK; `std`: `profiles/x86_64-v1-pc.json`, or `x86_64-v1-pc-dos.json` for AmigaDOS path names |
+| AROS Raspberry Pi AArch64 ABIv1 | `profiles/aarch64-v1-raspi-unix.json`; `profiles/aarch64-v1-raspi.json` with the imported AArch64 PAL |
 
 The compiler, the SDK and the linker named in a target definition must come
 from the same AROS build; `TARGET-NOTES.md` explains why and what differs
@@ -113,8 +113,9 @@ looks like it works and produces a corrupt file.
 | `template/` | A minimal project to copy for your own program. |
 | `examples/plasma/` | A graphical SDL2 example. |
 | `tools/aros-qemu-run.py` | `cargo run` helper for a QEMU-hosted AROS. |
+| `tools/aros-cargo.py` | Builds a `std` program for a target profile (`docs/profiles.md`). |
 | `tools/cargo_flags.py` | Joins the rustc flags of a target profile and of an application (`docs/cargo-flags.md`). |
-| `profiles/` | Target definitions for x86_64 ABIv1 and the Raspberry Pi (`docs/profiles.md`). |
+| `profiles/` | Target definitions for `std` programs (`docs/profiles.md`). |
 | `std-groundwork/` | The patched `std` (`std-patch/`), the AROS `libc` crate (`libc-aros/`) and their test programs. |
 | `patches/` | Patches that let common crates (mio, socket2, getrandom, tempfile, ...) build for AROS. |
 | `ports/` | AROS parts of larger consumers: async networking, mmap, a language server. |

@@ -22,9 +22,9 @@ P = {'A': PROFILES['dos'], 'B': PROFILES['unix']}
 CHECK = ['--check-cfg', 'cfg(aros_paths, values("unix", "dos"))']
 PROF = {k: p.rustflags for k, p in P.items()}
 BASE = {'v1': json.loads((RA / 'profiles/x86_64-v1-pc.json').read_text()), 'pi': json.loads((RA / 'profiles/aarch64-v1-raspi-unix.json').read_text()),
-        'v11': json.loads((RA / 'x86_64-aros.json.in').read_text().replace('@AROS_EXTRA_LIBS@', '').replace('@AROS_GCC@', 'x').replace('@AROS_SDK@', 'x'))}
+        'v11': json.loads((RA / 'profiles/x86_64-v11.json').read_text())}
 NONIX = {**BASE['v1'], 'pre-link-args': {'gnu-cc': []}}
-STEM = {'v1': 'x86_64-v1-pc', 'pi': 'aarch64-v1-raspi-unix', 'v11': 'x86_64-aros'}
+STEM = {'v1': 'x86_64-v1-pc', 'pi': 'aarch64-v1-raspi-unix', 'v11': 'x86_64-v11'}
 STD = W / 'std-guarded/library'
 CARGO_HOME = Path(os.environ.get('CARGO_HOME', HOME / '.cargo'))
 
@@ -83,7 +83,7 @@ def case(f):
 
 
 def err(r):
-    return ' | '.join(sorted({m.group(0).strip()[:170] for m in re.finditer(r'AROS-PATHS: [^\n]*', r.stderr) if 'compile_error' not in m.group(0)}))[:400] or r.stderr.strip()[-300:]
+    return ' | '.join(sorted({m.group(0).strip()[:170] for m in re.finditer(r'AROS: [^\n]*', r.stderr) if 'compile_error' not in m.group(0)}))[:400] or r.stderr.strip()[-300:]
 
 
 # ---- H1: the lists of the real consumers
@@ -207,11 +207,11 @@ def bypass(d, prof, env, want, extra=None):
 E = 'CARGO_ENCODED_RUSTFLAGS'; NB = {'H_NO_BUILD_GUARD': '1'}
 for name, prof, env, want, extra in [
     ('good_A', 'A', {E: SEP.join(PROF['A'])}, None, None), ('good_B', 'B', {E: SEP.join(PROF['B'])}, None, None),
-    ('no_flags', 'B', {}, 'AROS-PATHS:', None), ('user_rustflags', 'B', {'RUSTFLAGS': '-Copt-level=1'}, 'AROS-PATHS:', None),
-    ('empty_rustflags', 'B', {'RUSTFLAGS': ''}, 'AROS-PATHS:', None), ('empty_encoded', 'B', {E: ''}, 'AROS-PATHS:', None),
-    ('dos_flag_unix_json', 'B', {E: SEP.join(PROF['A'])}, 'needs unix, flags say "dos"', None), ('unix_flag_dos_json', 'A', {E: SEP.join(PROF['B'])}, 'needs dos, flags say "unix"', None),
-    ('both_values_unix_first', 'B', {E: SEP.join(PROF['B'][:2] + PROF['A'])}, 'AROS-PATHS:', None), ('both_values_dos_first', 'A', {E: SEP.join(PROF['A'][:2] + PROF['B'])}, 'AROS-PATHS:', None),
-    ('misspelt_value', 'B', {E: SEP.join(['--cfg', 'aros_paths="unx"', *CHECK])}, 'AROS-PATHS:', None),
+    ('no_flags', 'B', {}, 'AROS: ', None), ('user_rustflags', 'B', {'RUSTFLAGS': '-Copt-level=1'}, 'AROS: ', None),
+    ('empty_rustflags', 'B', {'RUSTFLAGS': ''}, 'AROS: ', None), ('empty_encoded', 'B', {E: ''}, 'AROS: ', None),
+    ('dos_flag_unix_json', 'B', {E: SEP.join(PROF['A'])}, 'path profile "unix", the flags say "dos"', None), ('unix_flag_dos_json', 'A', {E: SEP.join(PROF['B'])}, 'path profile "dos", the flags say "unix"', None),
+    ('both_values_unix_first', 'B', {E: SEP.join(PROF['B'][:2] + PROF['A'])}, 'AROS: ', None), ('both_values_dos_first', 'A', {E: SEP.join(PROF['A'][:2] + PROF['B'])}, 'AROS: ', None),
+    ('misspelt_value', 'B', {E: SEP.join(['--cfg', 'aros_paths="unx"', *CHECK])}, 'AROS: ', None),
     ('both_values_std_guard_alone', 'B', {E: SEP.join(PROF['B'][:2] + PROF['A'])}, 'two path profiles', NB), ('no_flags_std_guard_alone', 'B', {}, 'no path profile', NB)]:
     CASES['h3_' + name] = lambda d, p=prof, e=env, w=want, x=extra: bypass(d, p, e, w, x)
 @case
@@ -338,7 +338,7 @@ def h5_undetermined_stops_a_release(d):
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()[:12]
 def marks(p):
     b = p.read_bytes(); syms = subprocess.run([NM, p], capture_output=True, text=True).stdout
-    app = 'dos' if b'MARK-APP-dos' in b else 'unix'; dep = 'dos' if b'MARK-DEP-dos' in b else 'unix'; std = {x for x in ('DOS', 'UNIX') if 'AROS_STD_PATHS_' + x in syms}
+    app = 'dos' if b'MARK-APP-dos' in b else 'unix'; dep = 'dos' if b'MARK-DEP-dos' in b else 'unix'; std = {x for x in ('dos', 'unix') if '__aros_std_paths_' + x in syms}
     return app, dep, ''.join(sorted(std)).lower(), link_state(NM, p)[0]
 def switch(d, seq, same_stem):
     rows = []; ok = True; first = {}
@@ -360,7 +360,7 @@ def aba_only_nix_changes_same_name(d):
     for nix in (False, True, False):
         js = spec(d, 'v1', 'B' if nix else 'A', 'x86_64-v1-pc'); r, calls, _ = cargo(d, js, env_for(d, 'v1', js.stem, {E: SEP.join(PROF['B'])}), 'build')
         if r.returncode: return False, err(r)
-        s = link_state(NM, d / 't/x86_64-v1-pc/release/app')[0]; ok &= s == ('nix' if nix else 'no-nix'); rows.append(f'nix={nix}: {len(calls)} calls, {s}')
+        s = link_state(NM, d / 't/x86_64-v1-pc/release/app')[0]; ok &= s == ('nix' if nix else 'mixed'); rows.append(f'nix={nix}: {len(calls)} calls, {s}')
     return ok, '; '.join(rows)
 
 

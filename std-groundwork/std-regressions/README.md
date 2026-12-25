@@ -2,7 +2,8 @@
 
 `stdreg` exercises the parts of std applications rely on: files (I/O, seek,
 truncate, metadata, copy, rename, directories, canonicalize, advisory locks,
-remove_dir_all), threads (spawn and join, names, scoped threads, channels,
+remove_dir_all), paths (std's path rules, temp_dir, canonicalize, current_dir,
+current_exe and Command use names of one kind), threads (spawn and join, names, scoped threads, channels,
 condition variables with and without timeout, Mutex owner relock and
 try_lock, barrier, RwLock, OnceLock, thread-local destructors, sleep, park),
 processes (exit status, arguments, environment, piped stdin, stdout and
@@ -11,17 +12,18 @@ buffer, lines and end of file, a broken pipe, stdout and stderr), loopback
 networking (TCP transfer, read timeout, shutdown, UDP, refused connection)
 and whether stdout is a terminal.
 
-`build.sh v1|v11|raspi NEW_DIRECTORY` builds it against a shared sysroot the
-way applications are built: std's libc is the sysroot's own libc-aros copy,
-and the program links with `-nix` (Unix path names from posixc) like the
-Craft builds.
+`build.sh v1|v1-dos|v11|raspi NEW_DIRECTORY` builds it against a shared
+sysroot the way applications are built: std's libc is the sysroot's own
+libc-aros copy. `v1-dos` is the AmigaDOS path profile, the others the Unix one
+(`docs/profiles.md`).
 Export `AROS_GCC`, `AROS_SDK` and `AROS_RUST_TOOLCHAIN` (a toolchain made by
 `tools/common-sysroot.py`).
 
 In a Shell: `Stack 2000000`, then
-`stdreg [--tty yes|no] [--net] [--log FILE] [DIR]`. `--tty` states whether
+`stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]`. `--tty` states whether
 stdout is a console (`yes`) or redirected (`no`); `--net` makes a missing
-TCP/IP stack a failure instead of `SKIP`; `--log` appends every line to FILE,
+TCP/IP stack a failure instead of `SKIP`; `--only` runs one group (`files`,
+`paths`, `threads`, `process`, `streams`, `net`); `--log` appends every line to FILE,
 opening and closing it per line, so the result survives a hang. The program
 runs itself as the child for the process cases.
 

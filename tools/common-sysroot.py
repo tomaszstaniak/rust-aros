@@ -152,6 +152,44 @@ def main():
     print(dest)
 
 
+def guard_paths(std):
+    """Refuse a build whose flags and target file do not name one path profile.
+
+    This source holds both path grammars, chosen by the cfg aros_paths. A lost
+    or contradictory flag must not pick one silently. Exported markers let
+    tools/cargo_flags.py check a linked program.
+    """
+    lib = std / 'lib.rs'
+    text = lib.read_text()
+    anchor = '#[prelude_import]'
+    if text.count(anchor) != 1:
+        raise ValueError('prelude import missing in std')
+    unix = 'target_os = "aros", target_family = "unix"'
+    guard = (f'#[cfg(all({unix}, not(any(aros_paths = "unix", aros_paths = "dos"))))]\n'
+             'compile_error!("AROS: no path profile (cfg aros_paths); see docs/profiles.md in rust-aros");\n'
+             '#[cfg(all(aros_paths = "unix", aros_paths = "dos"))]\n'
+             'compile_error!("AROS: two path profiles (cfg aros_paths)");\n')
+    for name in ('unix', 'dos'):
+        guard += (f'#[cfg(all({unix}, aros_paths = "{name}"))]\n#[used]\n#[unsafe(no_mangle)]\n'
+                  f'static __aros_std_paths_{name}: u8 = 0;\n')
+    lib.write_text(text.replace(anchor, guard + anchor))
+    build = std.parent / 'build.rs'
+    text = build.read_text()
+    anchor = '    println!("cargo:rustc-check-cfg=cfg(netbsd10)");\n'
+    if text.count(anchor) != 1:
+        raise ValueError('build.rs of std changed')
+    build.write_text(text.replace(anchor, '''    if target_os == "aros" && env::var_os("CARGO_CFG_UNIX").is_some() {
+        let target = env::var("TARGET").unwrap();
+        let paths = env::var("CARGO_CFG_AROS_PATHS").unwrap_or_default();
+        let named = if target.ends_with("-dos") { "dos" } else { "unix" };
+        assert!(
+            paths == named,
+            "AROS: target {target} has the path profile {named:?}, the flags say {paths:?}; see docs/profiles.md in rust-aros"
+        );
+    }
+''' + anchor))
+
+
 def populate(dest, source):
     lib = dest / 'lib/rustlib/src/rust/library'
     shutil.copytree(ROOT / 'std-groundwork/libc-aros', lib / 'libc-aros',
@@ -161,10 +199,11 @@ def populate(dest, source):
                      '[patch.crates-io]\nlibc = { path = "libc-aros" }\n', 1))
     subprocess.run(['python3', ROOT / 'std-groundwork/std-patch/patch-std.py', lib / 'std/src'], check=True)
     merge(lib / 'std/src', source)
-    # ABIv1 DOS paths use the newer Jonx grammar; the imported ARM PAL has
-    # a separate path backend.
+    # The DOS path grammar (cfg aros_paths = "dos") is Jonx's; the imported ARM
+    # PAL has a separate path backend.
     subprocess.run(['patch', '-p1', '-i', ROOT / 'patches/jonx/0004-abiv1-dos-paths.patch'],
                    cwd=lib / 'std/src', check=True)
+    guard_paths(lib / 'std/src')
     sysroot_contract.record(dest)
 
 

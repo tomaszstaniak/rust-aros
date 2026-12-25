@@ -31,7 +31,7 @@ from dataclasses import dataclass
 SEP = '\x1f'
 C_TOOLS = ('CC', 'CXX', 'AR', 'CFLAGS', 'CXXFLAGS')
 # Target names (JSON stems) of ours that do not contain "aros".
-STEMS = ('x86_64-v1-pc', 'x86_64-v1-pc-dos', 'aarch64-v1-raspi', 'aarch64-v1-raspi-unix', 'x86_64-v11')
+STEMS = ('x86_64-v1-pc', 'x86_64-v1-pc-dos', 'x86_64-v11', 'aarch64-v1-raspi-unix', 'aarch64-v1-raspi')
 
 
 class Refused(Exception):
@@ -304,11 +304,12 @@ def target_spec(base, profile, linker, site_link_args=(), late_link_args=()):
 
 
 def link_state(nm, program):
-    """('nix' | 'no-nix' | 'undetermined', reason) for a linked program.
+    """('nix' | 'no-nix' | 'mixed' | 'undetermined', reason) for a linked program.
 
     -nix links posixc's start-up object, which defines __nixmain and
     __main_function_ptr. Without the start-up symbols nothing can be said: a
-    stripped program is not a program without -nix.
+    stripped program is not a program without -nix. 'mixed': std was built for
+    the other path profile than the start-up code.
     """
     run = subprocess.run([str(nm), str(program)], capture_output=True, text=True)
     if run.returncode:
@@ -322,17 +323,23 @@ def link_state(nm, program):
         return 'undetermined', 'no start-up symbols (stripped, or not an AROS program)'
     pointer, nix = symbols['__main_function_ptr'], symbols.get('__nixmain')
     if nix == 'T' and pointer == 'D':
-        return 'nix', ''
-    if nix is None and '__posixc_nixmain' not in symbols and pointer in 'VW':
-        return 'no-nix', ''
-    return 'undetermined', f'signals disagree: __nixmain={nix} __main_function_ptr={pointer}'
+        state = 'nix'
+    elif nix is None and '__posixc_nixmain' not in symbols and pointer in 'VW':
+        state = 'no-nix'
+    else:
+        return 'undetermined', f'signals disagree: __nixmain={nix} __main_function_ptr={pointer}'
+    # Markers of a std made by tools/common-sysroot.py; other stds have none.
+    std = {name for name in PROFILES if f'__aros_std_paths_{name}' in symbols}
+    if std and std != {name for name, p in PROFILES.items() if p.nix == (state == 'nix')}:
+        return 'mixed', f'std follows the path profile {"+".join(sorted(std))}, the start-up code is {state}'
+    return state, ''
 
 
 def link_verdict(profile, state):
     """'pass', 'fail' or 'undetermined'."""
     if state == 'undetermined':
         return state
-    return 'pass' if (state == 'nix') == profile.nix else 'fail'
+    return 'pass' if state == ('nix' if profile.nix else 'no-nix') else 'fail'
 
 
 def require_link(profile, nm, program, release=True):
@@ -344,7 +351,7 @@ def require_link(profile, nm, program, release=True):
     state, reason = link_state(nm, program)
     verdict = link_verdict(profile, state)
     if verdict == 'fail':
-        raise Refused(f'{program}: linked as "{state}", the path profile is "{profile.name}"')
+        raise Refused(f'{program}: linked as "{state}", the path profile is "{profile.name}"' + (f': {reason}' if reason else ''))
     if verdict == 'undetermined' and release:
         raise Refused(f'{program}: path profile undetermined, {reason}')
     return verdict

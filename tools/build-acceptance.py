@@ -76,21 +76,14 @@ def main():
             p.error(f'glue must be clean at {GLUE_REV}')
     a.out.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, RUSTC=str(rustc), AROS_GCC=str(a.cc), AROS_AR=str(a.ar),
-               AROS_SDK=str(a.sdk), RPI_SDK=str(a.sdk))
+               AROS_SDK=str(a.sdk), RPI_SDK=str(a.sdk),
+               **sysroot_contract.rustflags_env(a.profile))
     # cargo must use the wrapper for host build scripts/proc macros as well.
     env['PATH'] = str(a.sysroot / 'bin') + os.pathsep + env.get('PATH', '')
-    if arm:
-        target = json.loads((ROOT / 'profiles/aarch64-v1-raspi.json').read_text())
-    elif a.profile == 'x86_64-v1-pc':
-        target = json.loads((ROOT / 'profiles/x86_64-v1-pc.json').read_text())
+    target = json.loads((ROOT / f'profiles/{a.profile}.json').read_text())
+    if not arm:
         target['linker'] = str(a.cc)
-        target['pre-link-args']['gnu-cc'] = ['--sysroot=' + str(a.sdk)]
-    else:
-        template = (ROOT / 'x86_64-aros.json.in').read_text()
-        template = template.replace('@AROS_GCC@', 'CC').replace('@AROS_SDK@', 'SDK').replace('@AROS_EXTRA_LIBS@', '')
-        target = json.loads(template)
-        target['linker'] = str(a.cc)
-        target['pre-link-args']['gnu-cc'] = ['--sysroot=' + str(a.sdk)]
+        target['pre-link-args']['gnu-cc'].insert(0, '--sysroot=' + str(a.sdk))
     spec = a.out / (a.profile + '.json')
     spec.write_text(json.dumps(target, indent=2) + '\n')
     cargo = [a.sysroot / 'bin/cargo', 'build', '--lib', '--offline', '--release',
@@ -113,7 +106,7 @@ def main():
     # A C-driven staticlib link must carry Rust's native dynamic link metadata
     # explicitly. Preserve libc-aros's crt-before-net strerror ordering.
     libraries = LIBS[a.profile]
-    run([a.cc, '--sysroot=' + str(a.sdk), *objects, archive, *libraries,
+    run([a.cc, '--sysroot=' + str(a.sdk), *sysroot_contract.link_flags(a.profile), *objects, archive, *libraries,
          '-Wl,--no-gc-sections', '-o', binary], env=env)
     undefined = subprocess.check_output([a.nm, '--undefined-only', binary], text=True)
     (a.out / 'undefined.txt').write_text(undefined)

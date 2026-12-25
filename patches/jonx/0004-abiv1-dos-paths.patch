@@ -21,7 +21,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  use crate::str::FromStr;
  use crate::sync::Arc;
 -use crate::sys::path::{HAS_PREFIXES, is_sep_byte, is_verbatim_sep, parse_prefix};
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
 +use crate::sys::path::{HAS_PREFIXES, is_verbatim_sep};
 +use crate::sys::path::{is_sep_byte, parse_prefix};
  use crate::{cmp, fmt, fs, io, sys};
@@ -34,7 +34,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
 +    /// A native AROS volume, device, or assign name, excluding its final colon.
 +    /// PrefixComponent::as_os_str() includes the colon; the following RootDir
 +    /// is implicit and also spells `:`. Names retain their original OsStr bytes.
-+    #[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++    #[cfg(aros_paths = "dos")]
 +    #[stable(feature = "aros_native_paths", since = "1.99.0")]
 +    ArosVolume(#[stable(feature = "aros_native_paths", since = "1.99.0")] &'a OsStr),
 +
@@ -45,7 +45,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
              UNC(x, y) => 2 + os_str_len(x) + if os_str_len(y) > 0 { 1 + os_str_len(y) } else { 0 },
              DeviceNS(x) => 4 + os_str_len(x),
              Disk(_) => 2,
-+            #[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++            #[cfg(aros_paths = "dos")]
 +            ArosVolume(name) => os_str_len(name) + 1,
          }
      }
@@ -54,13 +54,13 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      }
  
      #[inline]
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      fn is_drive(&self) -> bool {
          matches!(*self, Prefix::Disk(_))
      }
  
      #[inline]
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      fn has_implicit_root(&self) -> bool {
          !self.is_drive()
      }
@@ -79,7 +79,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  ////////////////////////////////////////////////////////////////////////////////
  
  /// Says whether the first byte after the prefix is a separator.
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  fn has_physical_root(s: &[u8], prefix: Option<Prefix<'_>>) -> bool {
      let path = if let Some(p) = prefix { &s[p.len()..] } else { s };
      !path.is_empty() && is_sep_byte(path[0])
@@ -87,7 +87,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  ///
  /// Going front to back, a path is made up of a prefix, a starting
  /// directory component, and a body (of normal components)
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  #[derive(Copy, Clone, PartialEq, PartialOrd, Debug)]
  enum State {
      Prefix = 0,   // c:
@@ -106,14 +106,14 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      pub fn as_os_str(self) -> &'a OsStr {
          match self {
              Component::Prefix(p) => p.as_os_str(),
-+            #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++            #[cfg(not(aros_paths = "dos"))]
              Component::RootDir => OsStr::new(MAIN_SEPARATOR_STR),
-+            #[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++            #[cfg(aros_paths = "dos")]
 +            Component::RootDir => OsStr::new(":"),
              Component::CurDir => OsStr::new("."),
-+            #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++            #[cfg(not(aros_paths = "dos"))]
              Component::ParentDir => OsStr::new(".."),
-+            #[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++            #[cfg(aros_paths = "dos")]
 +            Component::ParentDir => OsStr::new("/"),
              Component::Normal(path) => path,
          }
@@ -135,7 +135,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  #[derive(Clone)]
  #[must_use = "iterators are lazy and do nothing unless consumed"]
  #[stable(feature = "rust1", since = "1.0.0")]
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  pub struct Components<'a> {
      // The path left to parse components from
      path: &'a [u8],
@@ -144,7 +144,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  }
  
 +// DOS grammar is intentionally separate from the Unix/Windows state machine.
-+#[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++#[cfg(aros_paths = "dos")]
 +#[derive(Clone)]
 +#[must_use = "iterators are lazy and do nothing unless consumed"]
 +#[stable(feature = "rust1", since = "1.0.0")]
@@ -153,10 +153,10 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
 +    prefix: Option<Prefix<'a>>,
 +}
 +
-+#[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++#[cfg(aros_paths = "dos")]
 +#[path = "path/aros.rs"]
 +mod aros;
-+#[cfg(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1"))]
++#[cfg(aros_paths = "dos")]
 +use self::aros::compare_components;
 +
  /// An iterator over the [`Component`]s of a [`Path`], as [`OsStr`] slices.
@@ -166,7 +166,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      }
  }
  
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  impl<'a> Components<'a> {
      // how long is the prefix, if any?
      #[inline]
@@ -174,7 +174,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  impl FusedIterator for Iter<'_> {}
  
  #[stable(feature = "rust1", since = "1.0.0")]
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  impl<'a> Iterator for Components<'a> {
      type Item = Component<'a>;
  
@@ -182,7 +182,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  }
  
  #[stable(feature = "rust1", since = "1.0.0")]
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  impl<'a> DoubleEndedIterator for Components<'a> {
      fn next_back(&mut self) -> Option<Component<'a>> {
          while !self.finished() {
@@ -190,7 +190,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  impl FusedIterator for Components<'_> {}
  
  #[stable(feature = "rust1", since = "1.0.0")]
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  impl<'a> PartialEq for Components<'a> {
      #[inline]
      fn eq(&self, other: &Components<'a>) -> bool {
@@ -198,7 +198,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      }
  }
  
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  fn compare_components(mut left: Components<'_>, mut right: Components<'_>) -> cmp::Ordering {
      // Fast path for long shared prefixes
      //
@@ -206,7 +206,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
          self._push(path.as_ref())
      }
  
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      fn _push(&mut self, path: &Path) {
          // in general, a separator is needed if the rightmost byte is not a separator
          let buf = self.inner.as_encoded_bytes();
@@ -225,7 +225,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      #[unstable(feature = "path_trailing_sep", issue = "142503")]
      #[must_use]
      #[inline]
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      pub fn has_trailing_sep(&self) -> bool {
          self.as_os_str().as_encoded_bytes().last().copied().is_some_and(is_sep_byte)
      }
@@ -233,7 +233,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      #[unstable(feature = "path_trailing_sep", issue = "142503")]
      #[must_use]
      #[inline]
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      pub fn trim_trailing_sep(&self) -> &Path {
          if self.has_trailing_sep() && (!self.has_root() || self.parent().is_some()) {
              let mut bytes = self.inner.as_encoded_bytes();
@@ -241,7 +241,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
      ///
      /// [`CurDir`]: Component::CurDir
      #[stable(feature = "rust1", since = "1.0.0")]
-+    #[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++    #[cfg(not(aros_paths = "dos"))]
      pub fn components(&self) -> Components<'_> {
          let prefix = parse_prefix(self.as_os_str());
          Components {
@@ -249,7 +249,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
  }
  
  #[stable(feature = "rust1", since = "1.0.0")]
-+#[cfg(not(all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1")))]
++#[cfg(not(aros_paths = "dos"))]
  impl Hash for Path {
      fn hash<H: Hasher>(&self, h: &mut H) {
          let bytes = self.as_u8_slice();
@@ -259,7 +259,7 @@ Port John Knipper's DOS path grammar from pomaros/rust-aros 33325cbf1e271d2df213
          pub use aros::*;
      
      }
-+    all(target_os = "aros", target_arch = "x86_64", target_abi = "abiv1") => {
++    aros_paths = "dos" => {
 +        mod aros_volume;
 +        pub use aros_volume::*;
 +    }
