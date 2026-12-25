@@ -127,6 +127,57 @@ fn run_case(r: &mut Report, root: &Path, name: &str, f: Case) {
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), None);
 }
 
+fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
+    let time = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    // 2001-09-09 and 2023-11-14; even, because FAT counts in two seconds.
+    let (first, second) = (time(1_000_000_000), time(1_700_000_000));
+    let p = root.join("times.txt");
+    let mut f = fs::File::create(&p)?;
+    f.write_all(b"x")?;
+    let open = f.set_modified(first);
+    drop(f);
+    let after = fs::metadata(&p)?.modified()?;
+    say!("NOTE files.times_open {open:?}, after close {after:?}");
+    r.check("files.times_open_honest", open.is_err() || after == first, format!("{open:?} {after:?}"));
+    let f = fs::File::open(&p)?;
+    f.set_times(fs::FileTimes::new().set_accessed(first).set_modified(second))?;
+    drop(f);
+    let got = fs::metadata(&p)?.modified()?;
+    r.check("files.times_handle", got == second, format!("{got:?}"));
+    fs::set_times(&p, fs::FileTimes::new().set_modified(first))?;
+    let got = fs::metadata(&p)?.modified()?;
+    r.check("files.times_name", got == first, format!("{got:?}"));
+    let e = fs::set_times(&p, fs::FileTimes::new().set_accessed(second));
+    r.check("files.times_access_only", matches!(&e, Err(e) if e.kind() == io::ErrorKind::Unsupported), format!("{e:?}"));
+    let e = fs::set_times(&p, fs::FileTimes::new().set_modified(time(1)));
+    r.check("files.times_before_1978", e.is_err(), "accepted");
+    let e = fs::set_times(root.join("absent"), fs::FileTimes::new().set_modified(first));
+    r.check("files.times_absent", matches!(&e, Err(e) if e.kind() == io::ErrorKind::NotFound), format!("{e:?}"));
+    let d = root.join("times.dir");
+    fs::create_dir(&d)?;
+    fs::set_times(&d, fs::FileTimes::new().set_modified(first))?;
+    let got = fs::metadata(&d)?.modified()?;
+    r.check("files.times_directory", got == first, format!("{got:?}"));
+    // Through a link: the file changes; the link itself has no time.
+    let l = root.join("times.lnk");
+    match std::os::unix::fs::symlink(&p, &l) {
+        Err(e) => say!("SKIP files.times_link: {e}"),
+        Ok(()) => {
+            fs::set_times(&l, fs::FileTimes::new().set_modified(second))?;
+            let got = fs::metadata(&p)?.modified()?;
+            r.check("files.times_link", got == second, format!("{got:?}"));
+            let e = fs::set_times_nofollow(&l, fs::FileTimes::new().set_modified(first));
+            let got = fs::metadata(&p)?.modified()?;
+            r.check("files.times_nofollow", e.is_err() && got == second, format!("{e:?} {got:?}"));
+            fs::remove_file(&l)?;
+        }
+    }
+    fs::remove_dir(&d)?;
+    fs::remove_file(&p)?;
+    r.check("env.os_name", std::env::consts::OS == "aros", std::env::consts::OS);
+    Ok(())
+}
+
 fn files(r: &mut Report, root: &Path) -> io::Result<()> {
     let p = root.join("a.txt");
     let mut f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p)?;
@@ -145,6 +196,7 @@ fn files(r: &mut Report, root: &Path) -> io::Result<()> {
         modified > SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         format!("{modified:?}"),
     );
+    file_times(r, root)?;
     let clone = f.try_clone()?;
     drop(f);
     drop(clone);

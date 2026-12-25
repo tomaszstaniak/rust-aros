@@ -282,6 +282,24 @@ def aros_paths_cfg(s):
     return s.replace(anchor, "    'cfg(aros_paths, values(\"unix\", \"dos\"))',\n" + anchor)
 edit("../Cargo.toml", aros_paths_cfg)
 
+# 15. env::consts: AROS by name, and what its shared libraries are called.
+def env_consts_aros(s):
+    anchor = '#[cfg(target_os = "cygwin")]\npub mod os {'
+    assert s.count(anchor) == 1, "env_consts changed shape"
+    return s.replace(anchor, """#[cfg(target_os = "aros")]
+pub mod os {
+    pub const FAMILY: &str = "unix";
+    pub const OS: &str = "aros";
+    pub const DLL_PREFIX: &str = "";
+    pub const DLL_SUFFIX: &str = ".library";
+    pub const DLL_EXTENSION: &str = "library";
+    pub const EXE_SUFFIX: &str = "";
+    pub const EXE_EXTENSION: &str = "";
+}
+
+""" + anchor)
+edit("sys/env_consts.rs", env_consts_aros)
+
 # Every step above has succeeded.
 open(marker, "w").write("aros std patch applied\n")
 os.remove(partial)

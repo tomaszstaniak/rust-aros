@@ -467,6 +467,7 @@ extern "C" {
     pub fn _exit(code: c_int) -> !;
     pub fn abort() -> !;
     pub fn clock_gettime(clk: clockid_t, tp: *mut timespec) -> c_int;
+    pub fn clock_getres(clk: clockid_t, res: *mut timespec) -> c_int;
     pub fn gettimeofday(tv: *mut timeval, tz: *mut c_void) -> c_int;
     pub fn nanosleep(req: *const timespec, rem: *mut timespec) -> c_int;
     pub fn time(t: *mut time_t) -> time_t;
@@ -806,6 +807,7 @@ mod chosen_at {
     pub const _SC_NPROCESSORS_ONLN: c_int = 127;
 }
 pub use chosen_at::*;
+pub const UTIME_NOW: c_long = -1;
 pub const UTIME_OMIT: c_long = -2;
 pub const SHUT_RD: c_int = 0;
 pub const SHUT_WR: c_int = 1;
@@ -969,7 +971,10 @@ extern "C" {
     pub fn renameat(f1: c_int, a: *const c_char, f2: c_int, b: *const c_char) -> c_int;
     #[link_name = "rs_fs_fstatat"]
     pub fn fstatat(fd: c_int, path: *const c_char, st: *mut stat, fl: c_int) -> c_int;
+    /// The modification time only; see csrc/compat.c.
+    #[link_name = "rs_utimensat"]
     pub fn utimensat(fd: c_int, path: *const c_char, ts: *const timespec, fl: c_int) -> c_int;
+    #[link_name = "rs_futimens"]
     pub fn futimens(fd: c_int, ts: *const timespec) -> c_int;
     /// Access and modification times by name, in microseconds: both C libraries have it (ABIv11
     /// crt, mainline posixc); there is no lutimes (AmigaDOS links have no times of their own).

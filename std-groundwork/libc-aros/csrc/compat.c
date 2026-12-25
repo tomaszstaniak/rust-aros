@@ -63,6 +63,12 @@ static pthread_mutex_t rs_fs_mutex = PTHREAD_MUTEX_INITIALIZER;
 } while (0)
 
 #define AT_FDCWD_AROS (-100)
+#ifdef RS_AROS_ABIV1
+#define RS_AT_SYMLINK_NOFOLLOW 2
+#else
+#define RS_AT_SYMLINK_NOFOLLOW 0x100
+#endif
+int rs_fs_lstat(const char *p, struct stat *s);
 #define ENOSYS_RET  do { errno = ENOSYS; return -1; } while (0)
 
 /* --- sockets ------------------------------------------------------------ */
@@ -384,8 +390,14 @@ int renameat(int f1, const char *a, int f2, const char *b)            { ATCHECK(
 #ifndef RS_AROS_ABIV1
 int fstatat(int fd, const char *p, struct stat *st, int fl)           { ATCHECK(fd); return (fl & 0x100 /*AT_SYMLINK_NOFOLLOW*/) ? lstat(p, st) : stat(p, st); }
 #endif
-int utimensat(int fd, const char *p, const struct timespec ts[2], int fl) { ATCHECK(fd); (void)p;(void)ts;(void)fl; ENOSYS_RET; }
-int futimens(int fd, const struct timespec ts[2])                     { (void)fd;(void)ts; ENOSYS_RET; }
+#ifndef RS_AROS_ABIV1
+/* The ABIv11 C library lacks it. Both clocks count in microseconds. */
+int clock_getres(clockid_t clock, struct timespec *res) {
+    if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) { errno = EINVAL; return -1; }
+    if (res) { res->tv_sec = 0; res->tv_nsec = 1000; }
+    return 0;
+}
+#endif
 #ifndef RS_AROS_ABIV1
 /* The ABIv11 SDK declares these only in aros/posixc/stdlib.h, which its
  * stdlib.h does not include. Undeclared, realpath's pointer result would be
@@ -733,6 +745,94 @@ int rs_path_dos(const char *p, char *buf, size_t size) {
     pthread_mutex_unlock(&rs_fs_mutex);
     errno = err;
     return rc;
+}
+
+/* File times. A file has one, of its last change, in fiftieths of a second of
+ * local time since 1978. An access time cannot be stored: given along with a
+ * modification time it is passed over, as the C library's utimes does; asked
+ * for alone it is ENOTSUP. utimes itself is not used, because it leaves out
+ * the time zone that stat adds. */
+#define RS_UTIME_NOW  (-1L)
+#define RS_UTIME_OMIT (-2L)
+#define RS_1978 (2922LL * 24 * 60 * 60)
+
+/* 1: *ds is the time to set, 0: nothing to set, -1: errno. */
+static int rs_file_date(const struct timespec *ts, struct DateStamp *ds) {
+    DateStamp(ds);
+    if (!ts) return 1;
+    for (int i = 0; i < 2; i++)
+        if (ts[i].tv_nsec != RS_UTIME_NOW && ts[i].tv_nsec != RS_UTIME_OMIT &&
+            (ts[i].tv_nsec < 0 || ts[i].tv_nsec > 999999999)) { errno = EINVAL; return -1; }
+    if (ts[1].tv_nsec == RS_UTIME_OMIT) {
+        if (ts[0].tv_nsec == RS_UTIME_OMIT) return 0;
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (ts[1].tv_nsec == RS_UTIME_NOW) return 1;
+    /* The C library's time zone in minutes, seen in its clock. */
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) < 0) return -1;
+    long long local = ds->ds_Days * 86400LL + ds->ds_Minute * 60LL + ds->ds_Tick / TICKS_PER_SECOND;
+    long long difference = (long long)now.tv_sec - RS_1978 - local;
+    long long zone = (difference + (difference < 0 ? -30 : 30)) / 60 * 60;
+    long long t = (long long)ts[1].tv_sec - RS_1978 - zone;
+    if (t < 0) { errno = EINVAL; return -1; } /* before 1978 */
+    ds->ds_Days = t / 86400;
+    ds->ds_Minute = t % 86400 / 60;
+    ds->ds_Tick = t % 60 * TICKS_PER_SECOND + ts[1].tv_nsec / (1000000000 / TICKS_PER_SECOND);
+    return 1;
+}
+static int rs_set_file_date(const char *dos, const struct DateStamp *ds) {
+    if (SetFileDate((CONST_STRPTR)dos, ds)) return 0;
+    switch (IoErr()) {
+    case ERROR_OBJECT_NOT_FOUND: case ERROR_DIR_NOT_FOUND: case ERROR_DEVICE_NOT_MOUNTED: errno = ENOENT; break;
+    case ERROR_OBJECT_IN_USE: errno = EBUSY; break;
+    case ERROR_WRITE_PROTECTED: case ERROR_DISK_WRITE_PROTECTED: errno = EACCES; break;
+    case ERROR_ACTION_NOT_KNOWN: case ERROR_NOT_IMPLEMENTED: errno = ENOTSUP; break;
+    default: errno = EIO;
+    }
+    return -1;
+}
+int rs_utimensat(int fd, const char *p, const struct timespec ts[2], int flags) {
+    ATCHECK(fd);
+    struct DateStamp ds;
+    int set = rs_file_date(ts, &ds);
+    if (set < 0) return -1;
+    struct stat s;
+    int rc = flags & RS_AT_SYMLINK_NOFOLLOW ? rs_fs_lstat(p, &s) : stat(p, &s);
+    if (rc < 0) return -1;
+    if (S_ISLNK(s.st_mode)) { errno = ENOTSUP; return -1; } /* no time of its own */
+    if (!set) return 0;
+    int lock_error = pthread_mutex_lock(&rs_fs_mutex);
+    if (lock_error) { errno = lock_error; return -1; }
+    char *dos = rs_dos_name_locked(p);
+    int err = errno;
+    pthread_mutex_unlock(&rs_fs_mutex);
+    if (!dos) { errno = err; return -1; }
+    /* The handler is asked about the object, not about a link to it. A file
+     * open for writing cannot be locked; its name is used as given. */
+    char target[1024];
+    const char *name = dos;
+    BPTR lock = Lock((CONST_STRPTR)dos, SHARED_LOCK);
+    if (lock) {
+        if (NameFromLock(lock, (STRPTR)target, sizeof target)) name = target;
+        UnLock(lock);
+    }
+    rc = rs_set_file_date(name, &ds);
+    err = errno;
+    free(dos);
+    errno = err;
+    return rc;
+}
+int rs_futimens(int fd, const struct timespec ts[2]) {
+    struct DateStamp ds;
+    int set = rs_file_date(ts, &ds);
+    if (set < 0) return -1;
+    long handle = 0;
+    char name[1024];
+    if (__get_default_file(fd, &handle) < 0 || !handle) { errno = EBADF; return -1; }
+    if (!NameFromFH((BPTR)handle, (STRPTR)name, sizeof name)) { errno = ENOTSUP; return -1; }
+    return set ? rs_set_file_date(name, &ds) : 0;
 }
 
 /* The full name of the program file, for std::env::current_exe when argv[0]
