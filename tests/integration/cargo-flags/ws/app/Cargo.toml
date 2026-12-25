@@ -1,0 +1,12 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+dep = { path = "../dep" }
+pm = { path = "../pm" }
+libc = "0.2"
+[build-dependencies]
+cc = "1"
+[lints.rust.unexpected_cfgs]
+level = "warn"

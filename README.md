@@ -112,6 +112,7 @@ looks like it works and produces a corrupt file.
 | `template/` | A minimal project to copy for your own program. |
 | `examples/plasma/` | A graphical SDL2 example. |
 | `tools/aros-qemu-run.py` | `cargo run` helper for a QEMU-hosted AROS. |
+| `tools/cargo_flags.py` | Joins the rustc flags of a target profile and of an application (`docs/cargo-flags.md`). |
 | `profiles/` | Target definitions for x86_64 ABIv1 and the Raspberry Pi (`docs/profiles.md`). |
 | `std-groundwork/` | The patched `std` (`std-patch/`), the AROS `libc` crate (`libc-aros/`) and their test programs. |
 | `patches/` | Patches that let common crates (mio, socket2, getrandom, tempfile, ...) build for AROS. |
