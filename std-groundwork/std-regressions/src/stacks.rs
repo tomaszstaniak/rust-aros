@@ -116,7 +116,19 @@ fn spin_until(stop: &AtomicBool) {
 }
 
 /// Returns the number of switches, or what went wrong.
-pub fn run() -> Result<u64, String> {
+pub fn run(say: impl Fn(&str)) -> Result<u64, String> {
+    say("one coroutine");
+    let mut c = Coroutine::new(256 << 10);
+    let p: *mut Coroutine = &mut *c;
+    CURRENT.set(p);
+    for n in 1..=1000 {
+        unsafe { switch(p) };
+        if unsafe { (*p).count } != n {
+            return Err(format!("one coroutine, switch {n}"));
+        }
+    }
+    drop(c);
+    say("call on another stack");
     let mut big = vec![0u128; 4 << 20 >> 4];
     let mut out = 0u64;
     unsafe { aros_rs_call_on_stack(big.as_mut_ptr().cast(), 4 << 20, deep, (&raw mut out).cast()) };
@@ -124,6 +136,7 @@ pub fn run() -> Result<u64, String> {
         return Err(format!("call on another stack: {out}"));
     }
     static STOP: AtomicBool = AtomicBool::new(false);
+    say("under load");
     // Tasks that want the processor all the time, so the scheduler switches
     // at every point of the coroutines.
     let busy: Vec<_> = (0..2).map(|_| thread::spawn(|| spin_until(&STOP))).collect();

@@ -836,8 +836,12 @@ static int rs_file_date(const struct timespec *ts, struct DateStamp *ds) {
     return 1;
 }
 static int rs_set_file_date(const char *dos, const struct DateStamp *ds) {
+    /* The FAT handler of ABIv11 sets the date and answers FALSE with error 0.
+       The value set here first makes a zero afterwards the handler's own. */
+    SetIoErr(ERROR_OBJECT_NOT_FOUND);
     if (SetFileDate((CONST_STRPTR)dos, ds)) return 0;
     switch (IoErr()) {
+    case 0: return 0;
     case ERROR_OBJECT_NOT_FOUND: case ERROR_DIR_NOT_FOUND: case ERROR_DEVICE_NOT_MOUNTED: errno = ENOENT; break;
     case ERROR_OBJECT_IN_USE: errno = EBUSY; break;
     case ERROR_WRITE_PROTECTED: case ERROR_DISK_WRITE_PROTECTED: errno = EACCES; break;

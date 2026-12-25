@@ -129,32 +129,35 @@ fn run_case(r: &mut Report, root: &Path, name: &str, f: Case) {
 
 fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
     let time = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    // The FAT handler of ABIv11 rounds a time up by two seconds.
+    let same = |got: SystemTime, want: SystemTime| got == want || got == want + Duration::from_secs(2);
     // 2001-09-09 and 2023-11-14; even, because FAT counts in two seconds.
     let (first, second) = (time(1_000_000_000), time(1_700_000_000));
+    let step = |name: &'static str| move |e: io::Error| io::Error::new(e.kind(), format!("{name}: {e}"));
     let p = root.join("times.txt");
     let mut f = fs::File::create(&p)?;
     f.write_all(b"x")?;
     // The handler dates the file again when a handle that wrote is closed.
-    f.set_modified(first)?;
+    f.set_modified(first).map_err(step("time on the written file"))?;
     let copy = f.try_clone()?;
     drop(f);
     drop(copy);
     let after = fs::metadata(&p)?.modified()?;
-    r.check("files.times_open", after == first, format!("{after:?}"));
+    r.check("files.times_open", same(after, first), format!("{after:?}"));
     let mut f = fs::OpenOptions::new().append(true).open(&p)?;
-    f.set_modified(first)?;
+    f.set_modified(first).map_err(step("time before a write"))?;
     f.write_all(b"y")?;
     drop(f);
     let after = fs::metadata(&p)?.modified()?;
     r.check("files.times_write_after", after > second, format!("{after:?}"));
     let f = fs::File::open(&p)?;
-    f.set_times(fs::FileTimes::new().set_accessed(first).set_modified(second))?;
+    f.set_times(fs::FileTimes::new().set_accessed(first).set_modified(second)).map_err(step("time on a read handle"))?;
     drop(f);
     let got = fs::metadata(&p)?.modified()?;
-    r.check("files.times_handle", got == second, format!("{got:?}"));
-    fs::set_times(&p, fs::FileTimes::new().set_modified(first))?;
+    r.check("files.times_handle", same(got, second), format!("{got:?}"));
+    fs::set_times(&p, fs::FileTimes::new().set_modified(first)).map_err(step("time by name"))?;
     let got = fs::metadata(&p)?.modified()?;
-    r.check("files.times_name", got == first, format!("{got:?}"));
+    r.check("files.times_name", same(got, first), format!("{got:?}"));
     let e = fs::set_times(&p, fs::FileTimes::new().set_accessed(second));
     r.check("files.times_access_only", matches!(&e, Err(e) if e.kind() == io::ErrorKind::Unsupported), format!("{e:?}"));
     let e = fs::set_times(&p, fs::FileTimes::new().set_modified(time(1)));
@@ -163,9 +166,9 @@ fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
     r.check("files.times_absent", matches!(&e, Err(e) if e.kind() == io::ErrorKind::NotFound), format!("{e:?}"));
     let d = root.join("times.dir");
     fs::create_dir(&d)?;
-    fs::set_times(&d, fs::FileTimes::new().set_modified(first))?;
+    fs::set_times(&d, fs::FileTimes::new().set_modified(first)).map_err(step("time on a directory"))?;
     let got = fs::metadata(&d)?.modified()?;
-    r.check("files.times_directory", got == first, format!("{got:?}"));
+    r.check("files.times_directory", same(got, first), format!("{got:?}"));
     // Through a link: the file changes; the link itself has no time.
     let l = root.join("times.lnk");
     match std::os::unix::fs::symlink(&p, &l) {
@@ -173,10 +176,10 @@ fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
         Ok(()) => {
             fs::set_times(&l, fs::FileTimes::new().set_modified(second))?;
             let got = fs::metadata(&p)?.modified()?;
-            r.check("files.times_link", got == second, format!("{got:?}"));
+            r.check("files.times_link", same(got, second), format!("{got:?}"));
             let e = fs::set_times_nofollow(&l, fs::FileTimes::new().set_modified(first));
             let got = fs::metadata(&p)?.modified()?;
-            r.check("files.times_nofollow", e.is_err() && got == second, format!("{e:?} {got:?}"));
+            r.check("files.times_nofollow", e.is_err() && same(got, second), format!("{e:?} {got:?}"));
             fs::remove_file(&l)?;
         }
     }
@@ -492,8 +495,7 @@ fn panics(r: &mut Report, _: &Path) -> io::Result<()> {
 }
 
 fn own_stacks(r: &mut Report, _: &Path) -> io::Result<()> {
-    say!("STEP stacks.coroutines");
-    let result = stacks::run();
+    let result = stacks::run(|step| say!("STEP stacks: {step}"));
     say!("NOTE stacks.switches {result:?}");
     r.check("stacks.coroutines", matches!(result, Ok(n) if n > 0), format!("{result:?}"));
     Ok(())
