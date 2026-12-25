@@ -134,11 +134,19 @@ fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
     let p = root.join("times.txt");
     let mut f = fs::File::create(&p)?;
     f.write_all(b"x")?;
-    let open = f.set_modified(first);
+    // The handler dates the file again when a handle that wrote is closed.
+    f.set_modified(first)?;
+    let copy = f.try_clone()?;
+    drop(f);
+    drop(copy);
+    let after = fs::metadata(&p)?.modified()?;
+    r.check("files.times_open", after == first, format!("{after:?}"));
+    let mut f = fs::OpenOptions::new().append(true).open(&p)?;
+    f.set_modified(first)?;
+    f.write_all(b"y")?;
     drop(f);
     let after = fs::metadata(&p)?.modified()?;
-    say!("NOTE files.times_open {open:?}, after close {after:?}");
-    r.check("files.times_open_honest", open.is_err() || after == first, format!("{open:?} {after:?}"));
+    r.check("files.times_write_after", after > second, format!("{after:?}"));
     let f = fs::File::open(&p)?;
     f.set_times(fs::FileTimes::new().set_accessed(first).set_modified(second))?;
     drop(f);
@@ -199,8 +207,8 @@ fn remove_links(r: &mut Report, root: &Path) -> io::Result<()> {
         let answer = fs::remove_dir_all(&name);
         let kept = target.join("keep.txt").exists() && base.join("beside.txt").exists();
         let link_there = fs::symlink_metadata(&link).is_ok();
-        // In AmigaDOS names "l//" is the parent of l.
-        let parent = ending == "/.." || (ending == "//" && cfg!(aros_paths = "dos"));
+        // In AmigaDOS names "l//" is the parent of l and "." a file name.
+        let parent = ending == "/.." || (matches!(ending, "//" | "/.") && cfg!(aros_paths = "dos"));
         r.check(
             &format!("files.remove_link_{id}"),
             kept && if parent { answer.is_err() && link_there } else { answer.is_ok() && !link_there },

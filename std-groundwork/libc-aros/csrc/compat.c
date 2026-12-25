@@ -195,9 +195,61 @@ int rs_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timesp
 #else
 #define RS_STREAM(fd, call) do { } while (0)
 #endif
-int rs_fd_close(int fd) { RS_STREAM(fd, rs_stream_close(fd)); if (rs_socket_tagged(fd)) return rs_closesocket(fd); rs_flock_close(fd); RS_FS(int, -1, close(fd)); }
+/* Handlers date a file when a handle that wrote to it is closed, so a time set
+ * with futimens before would be lost. It is kept here with the DOS handle,
+ * set again after the last descriptor of that handle is closed, and forgotten
+ * when the program writes to the file later. Files only read are not kept. */
+struct rs_kept_date { struct rs_kept_date *next; long handle; struct DateStamp date; char name[]; };
+static struct rs_kept_date *rs_kept_dates;
+static pthread_mutex_t rs_kept_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct rs_kept_date *rs_kept_take(int fd) {
+    if (!__atomic_load_n(&rs_kept_dates, __ATOMIC_ACQUIRE)) return NULL;
+    int saved = errno;
+    long handle = 0;
+    struct rs_kept_date *found = NULL;
+    if (__get_default_file(fd, &handle) == 0 && handle) {
+        pthread_mutex_lock(&rs_kept_mutex);
+        for (struct rs_kept_date **at = &rs_kept_dates; *at; at = &(*at)->next)
+            if ((*at)->handle == handle) {
+                found = *at;
+                __atomic_store_n(at, found->next, __ATOMIC_RELEASE);
+                break;
+            }
+        pthread_mutex_unlock(&rs_kept_mutex);
+    }
+    errno = saved;
+    return found;
+}
+static void rs_kept_put(struct rs_kept_date *k) {
+    pthread_mutex_lock(&rs_kept_mutex);
+    k->next = rs_kept_dates;
+    __atomic_store_n(&rs_kept_dates, k, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&rs_kept_mutex);
+}
+static void rs_kept_written(int fd) { free(rs_kept_take(fd)); }
+static int rs_handle_shared(int fd, long handle) {
+    for (int other = 0; other < 1024; other++) {
+        long h = 0;
+        if (other != fd && __get_default_file(other, &h) == 0 && h == handle) return 1;
+    }
+    return 0;
+}
+static int rs_close_file(int fd) { RS_FS(int, -1, close(fd)); }
+int rs_fd_close(int fd) {
+    RS_STREAM(fd, rs_stream_close(fd));
+    if (rs_socket_tagged(fd)) return rs_closesocket(fd);
+    rs_flock_close(fd);
+    struct rs_kept_date *k = rs_kept_take(fd);
+    if (k && rs_handle_shared(fd, k->handle)) { rs_kept_put(k); k = NULL; }
+    int rc = rs_close_file(fd), saved = errno;
+    if (k && rc == 0) SetFileDate((CONST_STRPTR)k->name, &k->date);
+    free(k);
+    errno = saved;
+    return rc;
+}
+int rs_fd_ftruncate(int fd, off_t length) { rs_kept_written(fd); return ftruncate(fd, length); }
 long rs_fd_read(int fd, void *b, size_t n) { RS_STREAM(fd, rs_stream_read(fd, b, n)); return rs_socket_tagged(fd) ? rs_recv(fd, b, n, 0) : read(fd, b, n); }
-long rs_fd_write(int fd, const void *b, size_t n) { RS_STREAM(fd, rs_stream_write(fd, b, n)); return rs_socket_tagged(fd) ? rs_send(fd, b, n, 0) : write(fd, b, n); }
+long rs_fd_write(int fd, const void *b, size_t n) { RS_STREAM(fd, rs_stream_write(fd, b, n)); if (rs_socket_tagged(fd)) return rs_send(fd, b, n, 0); rs_kept_written(fd); return write(fd, b, n); }
 /* Descriptor-based geometry, also from worker threads. Public packet layout:
  * AROS PR #1763, head 4fd9618699101fa6425146d7d0c0eb7767fe23cf,
  * compiler/include/dos/consoleinfo.h (version 1, still proposed upstream).
@@ -612,6 +664,7 @@ long pread(int fd, void *b, size_t n, off_t off) {
 }
 #endif
 long pwrite(int fd, const void *b, size_t n, off_t off) {
+    rs_kept_written(fd);
     off_t cur = lseek(fd, 0, SEEK_CUR); if (cur < 0) return -1;
     if (lseek(fd, off, SEEK_SET) < 0) return -1;
     long r = write(fd, b, n); lseek(fd, cur, SEEK_SET); return r;
@@ -651,7 +704,7 @@ long rs_fd_writev(int fd, const struct iovec *v, int n) {
         return 0;
     }
 #endif
-    if (!rs_socket_tagged(fd)) return writev(fd, (const struct iovec *)v, n);
+    if (!rs_socket_tagged(fd)) { rs_kept_written(fd); return writev(fd, (const struct iovec *)v, n); }
     if (n < 0) { errno = EINVAL; return -1; }
     for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_send(fd, v[i].iov_base, v[i].iov_len, 0);
     return 0;
@@ -832,7 +885,20 @@ int rs_futimens(int fd, const struct timespec ts[2]) {
     char name[1024];
     if (__get_default_file(fd, &handle) < 0 || !handle) { errno = EBADF; return -1; }
     if (!NameFromFH((BPTR)handle, (STRPTR)name, sizeof name)) { errno = ENOTSUP; return -1; }
-    return set ? rs_set_file_date(name, &ds) : 0;
+    if (!set) return 0;
+    rs_kept_written(fd); /* an earlier time */
+    if (rs_set_file_date(name, &ds) < 0) return -1;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags >= 0 && (flags & O_ACCMODE) != O_RDONLY) {
+        size_t size = strlen(name) + 1;
+        struct rs_kept_date *k = malloc(sizeof *k + size);
+        if (!k) { errno = ENOMEM; return -1; }
+        k->handle = handle;
+        k->date = ds;
+        memcpy(k->name, name, size);
+        rs_kept_put(k);
+    }
+    return 0;
 }
 
 /* The full name of the program file, for std::env::current_exe when argv[0]

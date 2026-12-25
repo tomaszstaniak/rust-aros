@@ -418,6 +418,7 @@ extern "C" {
     pub fn pipe(fds: *mut c_int) -> c_int;
     #[link_name = "rs_fd_isatty"]
     pub fn isatty(fd: c_int) -> c_int;
+    #[link_name = "rs_fd_ftruncate"]
     pub fn ftruncate(fd: c_int, length: off_t) -> c_int;
     pub fn fsync(fd: c_int) -> c_int;
     #[link_name = "rs_fs_stat"]
