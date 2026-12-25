@@ -178,6 +178,42 @@ fn file_times(r: &mut Report, root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// remove_dir_all of a link to a directory, however the name ends: the link
+/// goes or nothing does; the directory it points to stays whole.
+fn remove_links(r: &mut Report, root: &Path) -> io::Result<()> {
+    let base = root.join("links");
+    let target = root.join("target");
+    fs::create_dir(&target)?;
+    fs::write(target.join("keep.txt"), "x")?;
+    for (id, ending) in [("plain", ""), ("slash", "/"), ("dot", "/."), ("two_slashes", "//"), ("parent", "/..")] {
+        fs::create_dir(&base)?;
+        fs::write(base.join("beside.txt"), "x")?;
+        let link = base.join("l");
+        if let Err(e) = std::os::unix::fs::symlink(&target, &link) {
+            say!("SKIP files.remove_link: {e}");
+            fs::remove_dir_all(&base)?;
+            break;
+        }
+        let mut name = link.clone().into_os_string();
+        name.push(ending);
+        let answer = fs::remove_dir_all(&name);
+        let kept = target.join("keep.txt").exists() && base.join("beside.txt").exists();
+        let link_there = fs::symlink_metadata(&link).is_ok();
+        // In AmigaDOS names "l//" is the parent of l.
+        let parent = ending == "/.." || (ending == "//" && cfg!(aros_paths = "dos"));
+        r.check(
+            &format!("files.remove_link_{id}"),
+            kept && if parent { answer.is_err() && link_there } else { answer.is_ok() && !link_there },
+            format!("{answer:?}, others kept {kept}, link there {link_there}"),
+        );
+        if link_there {
+            fs::remove_file(&link)?;
+        }
+        fs::remove_dir_all(&base)?;
+    }
+    fs::remove_dir_all(&target)
+}
+
 fn files(r: &mut Report, root: &Path) -> io::Result<()> {
     let p = root.join("a.txt");
     let mut f = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p)?;
@@ -244,6 +280,7 @@ fn files(r: &mut Report, root: &Path) -> io::Result<()> {
     let again = l2.try_lock();
     r.check("files.lock_after_unlock", again.is_ok(), format!("{again:?}"));
     drop((l1, l2));
+    remove_links(r, root)?;
     fs::remove_dir_all(root.join("d"))?;
     r.check("files.remove_dir_all", !root.join("d").exists(), "tree left");
     Ok(())

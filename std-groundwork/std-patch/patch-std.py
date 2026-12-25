@@ -246,6 +246,28 @@ def remove_dir_fallback_aros(s):
     return s
 edit("sys/fs/unix.rs", remove_dir_fallback_aros)
 
+# 12a. remove_dir_all of a name with something after the last component. With
+#      `link/` or `link/.` POSIX and the C libraries mean what the link points
+#      to, and the contents of a directory elsewhere would go; here it is the
+#      link, as without the ending. `..` at the end is an error before
+#      anything is removed (POSIX rmdir and rm refuse it as well).
+def remove_dir_all_ending(s):
+    anchor = "    // FIXME: use with_native_path on all platforms\n    #[cfg(not(windows))]\n    return imp::remove_dir_all(path);\n"
+    assert s.count(anchor) == 1, "remove_dir_all changed shape"
+    return s.replace(anchor, """    #[cfg(target_os = "aros")]
+    let path = {
+        let path = path.components().as_path();
+        if let Some(crate::path::Component::ParentDir) = path.components().next_back() {
+            return Err(io::const_error!(
+                io::ErrorKind::InvalidInput,
+                "the path of a directory tree to remove ends in `..`",
+            ));
+        }
+        path
+    };
+""" + anchor)
+edit("sys/fs/mod.rs", remove_dir_all_ending)
+
 # 13. Mutex relocking. std creates its pthread mutexes as PTHREAD_MUTEX_NORMAL
 #     because POSIX makes relocking one from the owning thread deadlock, and a
 #     second MutexGuard would alias the data. AROS pthread.library takes the
