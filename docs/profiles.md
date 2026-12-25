@@ -103,6 +103,10 @@ The official-profile tests need a prepared source tree in
 
 ## Limitations
 
+- `aarch64-v1-raspi`: std compiles, but the C bridge of the imported PAL
+  assumes the 32-byte `pthread_attr_t` of SDKs before November 2026. With a
+  later one `acceptance/sdk-contract.c` stops the build. Use
+  `aarch64-v1-raspi-unix`.
 - Which threads may use a socket depends on the TCP/IP stack; see
   `networking.md`.
 - Forced process termination is not supported.
