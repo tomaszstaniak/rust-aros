@@ -282,6 +282,12 @@ fn error_isolation() -> Result<String, String> {
 /// Leave threads waiting in the stack and return from main: the program has
 /// to end. The caller sees whether it did.
 fn leave_blocked(mode: Mode) -> io::Result<()> {
+    // ABIv11's pthread library waits for every thread when a program ends and
+    // cancels none, so a blocked thread, whatever it waits for, holds it.
+    if cfg!(not(target_abi = "abiv1")) {
+        say!("LIMIT SYSTEM exit: the program would wait for its blocked threads");
+        return Ok(());
+    }
     let (ready, started) = mpsc::channel();
     let r = ready.clone();
     thread::spawn(move || {

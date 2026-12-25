@@ -35,6 +35,7 @@ Details:
 * mio's waker on AROS is noticed between waits of up to 50 ms, so waking a
   Tokio I/O driver from another thread can take that long.
 * A thread that waits on a socket when `main` returns is ended with the
-  program.
+  program on ABIv1. On ABIv11 the program waits for all its threads first,
+  whatever they are doing, so end them before `main` returns.
 
 `std-groundwork/net-threads` is the test program.

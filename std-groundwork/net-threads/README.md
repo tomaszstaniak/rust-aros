@@ -28,7 +28,8 @@ netthreads [--log FILE] [--churn COUNT] [--leave] [HOST ...]
 `HOST` names are looked up, and a page is fetched from each over HTTP;
 without one the test stays on the loopback interface. `--churn` is the number
 of threads made one after another (80). `--leave` ends the program while
-other threads are still waiting on sockets; it must return to the Shell.
+other threads are still waiting on sockets; it must return to the Shell
+(ABIv1; on ABIv11 programs wait for their threads, and the case is skipped).
 `--log` appends every line to `FILE`.
 
 The first line is `MODE Shared` or `MODE PerThread`. Then come `STEP` before
