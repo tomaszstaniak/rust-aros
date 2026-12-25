@@ -24,7 +24,7 @@ In a Shell: `Stack 2000000`, then
 `stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]`. `--tty` states whether
 stdout is a console (`yes`) or redirected (`no`); `--net` makes a missing
 TCP/IP stack a failure instead of `SKIP`; `--only` runs one group (`files`,
-`paths`, `threads`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
+`paths`, `threads`, `panics`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
 opening and closing it per line, so the result survives a hang. The program
 runs itself as the child for the process cases.
 

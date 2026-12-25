@@ -2,7 +2,8 @@
 # Build stdreg against a shared AROS sysroot exactly as applications do:
 # std's libc is the sysroot's own libc-aros copy (no libc override here).
 # Targets: x86_64 ABIv1 (v1), x86_64 ABIv11 (v11), Raspberry Pi AArch64 ABIv1
-# (raspi, unix profile).
+# (raspi, unix profile). AROS_PANIC=unwind builds it with unwinding panics
+# (AROS_UNWINDER: see tools/aros-cargo.py).
 set -euo pipefail
 : "${AROS_GCC:?absolute path to x86_64-aros-gcc or aarch64-aros-clang}" "${AROS_SDK:?absolute SDK path}" "${AROS_RUST_TOOLCHAIN:?rustup toolchain made by tools/common-sysroot.py}"
 if [[ $# != 2 || ( $1 != v1 && $1 != v1-dos && $1 != v11 && $1 != raspi ) ]]; then
@@ -22,7 +23,7 @@ raspi) profile=aarch64-v1-raspi-unix ;;
 esac
 aros_cargo() {
     python3 "$repo/tools/aros-cargo.py" "$profile" --toolchain "$AROS_RUST_TOOLCHAIN" --cc "$AROS_GCC" \
-        ${AROS_AR:+--ar "$AROS_AR"} --sdk "$AROS_SDK" --out "$PWD" "$@"
+        ${AROS_AR:+--ar "$AROS_AR"} --panic "${AROS_PANIC:-abort}" ${AROS_UNWINDER:+--unwinder "$AROS_UNWINDER"} --sdk "$AROS_SDK" --out "$PWD" "$@"
 }
 export CARGO_PROFILE_RELEASE_STRIP=none CARGO_TARGET_DIR="$PWD/target"
 aros_cargo -- build --offline --locked --release

@@ -124,4 +124,5 @@ was verified by hand before trusting it.
   nothing and refuses anything but read/write.
 * Nightly only, and the patch targets the `rust-src` shipped with
   `rustc 1.101.0-nightly (2026-11-06)`. Other nightlies may need it adjusted.
-* `panic = abort` still — no unwinding.
+* `panic = abort` unless built with `tools/aros-cargo.py --panic unwind`
+  (x86_64; see "Panics" in `docs/profiles.md`).

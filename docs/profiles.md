@@ -80,6 +80,19 @@ from the Rust target get an `abiv1` environment Clang does not know; the
 driver wrapper already selects the target, so drop that argument in a
 compiler wrapper.
 
+## Panics
+
+Programs abort on a panic unless they are built with
+`aros-cargo.py --panic unwind`, which rebuilds std for unwinding.
+
+| Target | Unwinding |
+|---|---|
+| x86_64 ABIv11 | works |
+| x86_64 ABIv1 | with a GCC from AROS commit 52bab89955 (13 September 2026) or later; older ones need a repaired `unwind-dw2.o` given with `--unwinder` |
+| AArch64 ABIv1 | not available: the toolchain has no unwinder |
+
+The tool refuses to build where unwinding would end the program.
+
 ## Stock compiler profile
 
 `profiles/mainline-official`, `patches/mainline-official` and the matching

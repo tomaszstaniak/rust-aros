@@ -21,7 +21,7 @@ use std::{
     net::{TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{mpsc, Arc, Barrier, Condvar, Mutex, OnceLock, RwLock},
+    sync::{atomic::{AtomicU32, Ordering}, mpsc, Arc, Barrier, Condvar, Mutex, OnceLock, RwLock},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -405,6 +405,47 @@ fn threads(r: &mut Report, _: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Panics that unwind: caught, with the destructors run, on both kinds of task.
+fn panics(r: &mut Report, _: &Path) -> io::Result<()> {
+    if cfg!(not(panic = "unwind")) {
+        say!("SKIP panics: built with panic=abort");
+        return Ok(());
+    }
+    struct Count<'a>(&'a AtomicU32);
+    impl Drop for Count<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[inline(never)]
+    fn fall(depth: u32, n: &AtomicU32) -> u32 {
+        let _c = Count(n);
+        if depth == 0 { panic!("expected panic") }
+        fall(depth - 1, n) + 1
+    }
+    say!("STEP panics.catch");
+    let n = AtomicU32::new(0);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fall(9, &n)));
+    r.check("panics.catch", caught.is_err() && n.load(Ordering::SeqCst) == 10, format!("{n:?}"));
+    say!("STEP panics.thread");
+    let joined = thread::spawn(|| {
+        let n = AtomicU32::new(0);
+        fall(3, &n)
+    })
+    .join();
+    let text = joined.as_ref().err().and_then(|e| e.downcast_ref::<&str>().copied());
+    r.check("panics.thread_join", text == Some("expected panic"), format!("{text:?}"));
+    let lock = Arc::new(Mutex::new(0));
+    let l = lock.clone();
+    let _ = thread::spawn(move || {
+        let _held = l.lock();
+        panic!("expected panic with a lock")
+    })
+    .join();
+    r.check("panics.poisoned_lock", lock.lock().is_err(), "not poisoned");
+    Ok(())
+}
+
 fn own_stacks(r: &mut Report, _: &Path) -> io::Result<()> {
     say!("STEP stacks.coroutines");
     let result = stacks::run();
@@ -656,7 +697,7 @@ fn main() {
         std::process::exit(20)
     }
     say!("root {root:?}");
-    let cases: [(&str, Case); 6] = [("files", files), ("paths", paths), ("threads", threads), ("stacks", own_stacks), ("process", process), ("streams", streams)];
+    let cases: [(&str, Case); 7] = [("files", files), ("paths", paths), ("threads", threads), ("panics", panics), ("stacks", own_stacks), ("process", process), ("streams", streams)];
     let wanted = |name: &str| only.as_deref().is_none_or(|o: &str| o == name);
     for (name, f) in cases {
         if wanted(name) {

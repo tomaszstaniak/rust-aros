@@ -158,7 +158,8 @@ buf[0] = 42;
 * **Safety stops at the API boundary.** Calls into AROS are `unsafe` FFI like
   any other C interface, and AROS shares one address space between all tasks.
   Rust protects the logic you write, not the system you call.
-* **`panic = abort`.** There is no unwinder, so a panic prints and exits.
+* **`panic = abort` by default.** A panic prints and exits. Unwinding is
+  available on x86_64, see "Panics" in `docs/profiles.md`.
 * **Do not `strip` the executable.** A full strip leaves an AROS binary whose
   relocations the loader silently skips, and it crashes before `main`. Use
   `--strip-unneeded --remove-section .comment` if you must; the saving is
