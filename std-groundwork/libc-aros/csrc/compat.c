@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/uio.h>
 #include <stdint.h>
 #include <fcntl.h>
@@ -41,7 +42,9 @@
 #include <netdb.h>
 #include <proto/bsdsocket.h>
 #include <bsdsocket/socketbasetags.h>
+#include <aros/startup.h>
 #include <aros/symbolsets.h>
+#include <workbench/startup.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <limits.h>
@@ -195,61 +198,143 @@ int rs_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timesp
 #else
 #define RS_STREAM(fd, call) do { } while (0)
 #endif
-/* Handlers date a file when a handle that wrote to it is closed, so a time set
- * with futimens before would be lost. It is kept here with the DOS handle,
- * set again after the last descriptor of that handle is closed, and forgotten
- * when the program writes to the file later. Files only read are not kept. */
-struct rs_kept_date { struct rs_kept_date *next; long handle; struct DateStamp date; char name[]; };
+/* File times and closing. Handlers date a file when a handle that wrote to it
+ * is closed, so a time set with futimens before would be lost. It is kept here
+ * with the DOS handle and set again after the last descriptor of that handle
+ * is closed: by close, by dup2 onto it, or at the end of the program. A later
+ * write or truncation that changed something makes it void.
+ *
+ * Looking a time up, closing and setting it again is one step under
+ * rs_fs_mutex, as every descriptor is made and closed under it; otherwise two
+ * descriptors closed at once could each take the other for the last. The list
+ * has its own mutex, taken inside, because writes do not hold rs_fs_mutex. */
+struct rs_kept_date { struct rs_kept_date *next; long handle; struct DateStamp date; };
 static struct rs_kept_date *rs_kept_dates;
 static pthread_mutex_t rs_kept_mutex = PTHREAD_MUTEX_INITIALIZER;
-static struct rs_kept_date *rs_kept_take(int fd) {
-    if (!__atomic_load_n(&rs_kept_dates, __ATOMIC_ACQUIRE)) return NULL;
+static int rs_set_file_date(const char *dos, const struct DateStamp *ds);
+
+static long rs_file_handle(int fd) {
     int saved = errno;
     long handle = 0;
-    struct rs_kept_date *found = NULL;
-    if (__get_default_file(fd, &handle) == 0 && handle) {
-        pthread_mutex_lock(&rs_kept_mutex);
-        for (struct rs_kept_date **at = &rs_kept_dates; *at; at = &(*at)->next)
-            if ((*at)->handle == handle) {
-                found = *at;
-                __atomic_store_n(at, found->next, __ATOMIC_RELEASE);
-                break;
-            }
-        pthread_mutex_unlock(&rs_kept_mutex);
-    }
+    if (__get_default_file(fd, &handle) < 0) handle = 0;
     errno = saved;
+    return handle;
+}
+/* The kept time of a descriptor's handle, taken off the list. */
+static struct rs_kept_date *rs_kept_take(int fd) {
+    if (!__atomic_load_n(&rs_kept_dates, __ATOMIC_ACQUIRE)) return NULL;
+    long handle = rs_file_handle(fd);
+    struct rs_kept_date *found = NULL;
+    if (!handle) return NULL;
+    pthread_mutex_lock(&rs_kept_mutex);
+    for (struct rs_kept_date **at = &rs_kept_dates; *at; at = &(*at)->next)
+        if ((*at)->handle == handle) {
+            found = *at;
+            __atomic_store_n(at, found->next, __ATOMIC_RELEASE);
+            break;
+        }
+    pthread_mutex_unlock(&rs_kept_mutex);
     return found;
 }
+/* Back on the list, unless a newer time of the same handle is there. */
 static void rs_kept_put(struct rs_kept_date *k) {
+    struct rs_kept_date *newer;
+    if (!k) return;
     pthread_mutex_lock(&rs_kept_mutex);
-    k->next = rs_kept_dates;
-    __atomic_store_n(&rs_kept_dates, k, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&rs_kept_mutex);
-}
-static void rs_kept_written(int fd) { free(rs_kept_take(fd)); }
-static int rs_handle_shared(int fd, long handle) {
-    for (int other = 0; other < 1024; other++) {
-        long h = 0;
-        if (other != fd && __get_default_file(other, &h) == 0 && h == handle) return 1;
+    for (newer = rs_kept_dates; newer && newer->handle != k->handle; newer = newer->next) ;
+    if (!newer) {
+        k->next = rs_kept_dates;
+        __atomic_store_n(&rs_kept_dates, k, __ATOMIC_RELEASE);
     }
-    return 0;
+    pthread_mutex_unlock(&rs_kept_mutex);
+    if (newer) free(k);
 }
-static int rs_close_file(int fd) { RS_FS(int, -1, close(fd)); }
+/* Ends a change that began with rs_kept_take: a failed or empty one leaves
+ * the time as it was. */
+static void rs_kept_changed(struct rs_kept_date *k, int changed) {
+    int saved = errno;
+    if (changed) free(k); else rs_kept_put(k);
+    errno = saved;
+}
+/* A handle that has just been opened has no time yet: one found was left by a
+ * descriptor that C code closed past these functions. */
+static int rs_kept_opened(int fd) {
+    if (fd >= 0) free(rs_kept_take(fd));
+    return fd;
+}
+static int rs_descriptors(void) {
+    struct rlimit slots;
+    return getrlimit(RLIMIT_NOFILE, &slots) == 0 ? (int)slots.rlim_cur : 0;
+}
+struct rs_closing { struct rs_kept_date *kept; BPTR lock; char name[1024]; };
+/* Before the descriptor goes; 0 when there is nothing to do afterwards. The
+ * lock keeps hold of the file itself, which may have another name by now, or
+ * another file its old name. A handle opened exclusively has only its name. */
+static int rs_kept_closing(int fd, struct rs_closing *c) {
+    c->kept = rs_kept_take(fd);
+    if (!c->kept) return 0;
+    for (int other = 0, n = rs_descriptors(); other < n; other++)
+        if (other != fd && rs_file_handle(other) == c->kept->handle) {
+            rs_kept_put(c->kept);
+            return 0;
+        }
+    c->name[0] = 0;
+    c->lock = DupLockFromFH((BPTR)c->kept->handle);
+    if (!c->lock && !NameFromFH((BPTR)c->kept->handle, (STRPTR)c->name, sizeof c->name)) c->name[0] = 0;
+    return 1;
+}
+/* After it: 0, or -1 with errno when the file is there but refuses its time. */
+static int rs_kept_closed(struct rs_closing *c) {
+    int rc = 0;
+    if (c->lock && !NameFromLock(c->lock, (STRPTR)c->name, sizeof c->name)) c->name[0] = 0;
+    if (c->name[0]) rc = rs_set_file_date(c->name, &c->kept->date);
+    if (c->lock) UnLock(c->lock);
+    if (rc < 0 && errno == ENOENT) rc = 0; /* removed since */
+    free(c->kept);
+    return rc;
+}
 int rs_fd_close(int fd) {
     RS_STREAM(fd, rs_stream_close(fd));
     if (rs_socket_tagged(fd)) return rs_closesocket(fd);
     rs_flock_close(fd);
-    struct rs_kept_date *k = rs_kept_take(fd);
-    if (k && rs_handle_shared(fd, k->handle)) { rs_kept_put(k); k = NULL; }
-    int rc = rs_close_file(fd), saved = errno;
-    if (k && rc == 0) SetFileDate((CONST_STRPTR)k->name, &k->date);
-    free(k);
+    int saved = errno, lock_error = pthread_mutex_lock(&rs_fs_mutex);
+    if (lock_error) { errno = lock_error; return -1; }
+    struct rs_closing c;
+    int kept = rs_kept_closing(fd, &c);
+    int rc = close(fd);
+    if (rc < 0) saved = errno;
+    /* The descriptor is closed either way, as on other systems when close
+     * reports what could not be written. */
+    if (kept && rs_kept_closed(&c) < 0 && rc == 0) { rc = -1; saved = errno; }
+    pthread_mutex_unlock(&rs_fs_mutex);
     errno = saved;
     return rc;
 }
-int rs_fd_ftruncate(int fd, off_t length) { rs_kept_written(fd); return ftruncate(fd, length); }
+/* Files a program leaves open are closed by the C library after this. */
+static void rs_kept_exit(void) {
+    if (!rs_kept_dates || pthread_mutex_trylock(&rs_fs_mutex) != 0) return;
+    pthread_mutex_unlock(&rs_fs_mutex);
+    for (int fd = 0, n = rs_descriptors(); fd < n && rs_kept_dates; fd++) {
+        struct rs_kept_date *k = rs_kept_take(fd);
+        if (k) { rs_kept_put(k); rs_fd_close(fd); }
+    }
+}
+ADD2EXIT(rs_kept_exit, 11);
+int rs_fd_ftruncate(int fd, off_t length) {
+    struct rs_kept_date *k = rs_kept_take(fd);
+    int rc = ftruncate(fd, length);
+    rs_kept_changed(k, rc == 0);
+    return rc;
+}
 long rs_fd_read(int fd, void *b, size_t n) { RS_STREAM(fd, rs_stream_read(fd, b, n)); return rs_socket_tagged(fd) ? rs_recv(fd, b, n, 0) : read(fd, b, n); }
-long rs_fd_write(int fd, const void *b, size_t n) { RS_STREAM(fd, rs_stream_write(fd, b, n)); if (rs_socket_tagged(fd)) return rs_send(fd, b, n, 0); rs_kept_written(fd); return write(fd, b, n); }
+long rs_fd_write(int fd, const void *b, size_t n) {
+    RS_STREAM(fd, rs_stream_write(fd, b, n));
+    if (rs_socket_tagged(fd)) return rs_send(fd, b, n, 0);
+    struct rs_kept_date *k = rs_kept_take(fd);
+    long rc = write(fd, b, n);
+    rs_kept_changed(k, rc > 0);
+    return rc;
+}
 /* Descriptor-based geometry, also from worker threads. Public packet layout:
  * AROS PR #1763, head 4fd9618699101fa6425146d7d0c0eb7767fe23cf,
  * compiler/include/dos/consoleinfo.h (version 1, still proposed upstream).
@@ -418,9 +503,19 @@ int rs_fd_dup(int fd) {
     if (!rs_socket_tagged(fd)) { RS_FS(int, -1, dup(fd)); }
     errno = ENOTSUP; return -1;
 }
+/* dup2 closes the target, which may be the last descriptor of its file. */
+static int rs_dup2_file(int fd, int target) {
+    struct rs_closing c;
+    int kept = fd != target && rs_file_handle(fd) && rs_kept_closing(target, &c);
+    int rc = dup2(fd, target), saved = errno;
+    if (kept && rc >= 0) rs_kept_closed(&c); /* dup2 has no way to report it */
+    else if (kept) { rs_kept_put(c.kept); if (c.lock) UnLock(c.lock); }
+    errno = saved;
+    return rc;
+}
 int rs_fd_dup2(int fd, int target) {
     RS_STREAM(fd, (errno = ENOTSUP, -1));
-    if (!rs_socket_tagged(fd) && !rs_socket_tagged(target)) { RS_FS(int, -1, dup2(fd, target)); }
+    if (!rs_socket_tagged(fd) && !rs_socket_tagged(target)) { RS_FS(int, -1, rs_dup2_file(fd, target)); }
     errno = ENOTSUP; return -1;
 }
 int socketpair(int d, int t, int p, int sv[2])                       { (void)d;(void)t;(void)p;(void)sv; ENOSYS_RET; }
@@ -664,10 +759,12 @@ long pread(int fd, void *b, size_t n, off_t off) {
 }
 #endif
 long pwrite(int fd, const void *b, size_t n, off_t off) {
-    rs_kept_written(fd);
     off_t cur = lseek(fd, 0, SEEK_CUR); if (cur < 0) return -1;
     if (lseek(fd, off, SEEK_SET) < 0) return -1;
-    long r = write(fd, b, n); lseek(fd, cur, SEEK_SET); return r;
+    struct rs_kept_date *k = rs_kept_take(fd);
+    long r = write(fd, b, n);
+    rs_kept_changed(k, r > 0);
+    lseek(fd, cur, SEEK_SET); return r;
 }
 long readv(int fd, const struct iovec *v, int n) {
     long total = 0;
@@ -704,7 +801,12 @@ long rs_fd_writev(int fd, const struct iovec *v, int n) {
         return 0;
     }
 #endif
-    if (!rs_socket_tagged(fd)) { rs_kept_written(fd); return writev(fd, (const struct iovec *)v, n); }
+    if (!rs_socket_tagged(fd)) {
+        struct rs_kept_date *k = rs_kept_take(fd);
+        long rc = writev(fd, (const struct iovec *)v, n);
+        rs_kept_changed(k, rc > 0);
+        return rc;
+    }
     if (n < 0) { errno = EINVAL; return -1; }
     for (int i = 0; i < n; i++) if (v[i].iov_len) return rs_send(fd, v[i].iov_base, v[i].iov_len, 0);
     return 0;
@@ -740,7 +842,7 @@ static int rs_open_errno(const char *p, int flags, mode_t mode) {
 int rs_fs_open(const char *p, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
-    RS_FS(int, -1, rs_open_errno(p, flags, mode));
+    RS_FS(int, -1, rs_kept_opened(rs_open_errno(p, flags, mode)));
 }
 int rs_fs_stat(const char *p, struct stat *s) { RS_FS(int, -1, stat(p,s)); }
 
@@ -835,13 +937,54 @@ static int rs_file_date(const struct timespec *ts, struct DateStamp *ds) {
     ds->ds_Tick = t % 60 * TICKS_PER_SECOND + ts[1].tv_nsec / (1000000000 / TICKS_PER_SECOND);
     return 1;
 }
+#ifndef RS_AROS_ABIV1
+/* The FAT handler of ABIv11 changes a date or a protection and answers FALSE
+ * with error 0. That is taken for done only from a FAT volume, and for a date
+ * only if the file has it now (the handler rounds up by two seconds). The
+ * caller puts an error in IoErr first, so that a zero is the handler's own. */
+static int rs_fat_done(const char *dos, const struct DateStamp *ds) {
+    int fat = 0, found = 1;
+    char volume[1024];
+    const char *colon = strchr(dos, ':');
+    BPTR lock = Lock((CONST_STRPTR)dos, SHARED_LOCK);
+    if (!lock) { /* open for writing: ask its volume */
+        size_t n = colon ? (size_t)(colon - dos) + 1 : 0;
+        if (n >= sizeof volume) return 0;
+        memcpy(volume, dos, n);
+        volume[n] = 0;
+        found = 0;
+        lock = Lock((CONST_STRPTR)volume, SHARED_LOCK);
+        if (!lock) return 0;
+    }
+    struct InfoData *info = AllocVec(sizeof *info, MEMF_PUBLIC | MEMF_CLEAR);
+    if (info && Info(lock, info) && info->id_VolumeNode) {
+        struct DosList *node = BADDR(info->id_VolumeNode);
+        fat = (node->dol_misc.dol_volume.dol_DiskType & ~0xffUL) == ID_FAT_DISK;
+    }
+    FreeVec(info);
+    if (fat && ds && found) {
+        struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+        fat = 0;
+        if (fib && Examine(lock, fib)) {
+            long long late = (fib->fib_Date.ds_Days - (long long)ds->ds_Days) * 86400
+                + (fib->fib_Date.ds_Minute - (long long)ds->ds_Minute) * 60
+                + (fib->fib_Date.ds_Tick - (long long)ds->ds_Tick) / TICKS_PER_SECOND;
+            fat = late >= -2 && late <= 2;
+        }
+        if (fib) FreeDosObject(DOS_FIB, fib);
+    }
+    UnLock(lock);
+    return fat;
+}
+#endif
 static int rs_set_file_date(const char *dos, const struct DateStamp *ds) {
-    /* The FAT handler of ABIv11 sets the date and answers FALSE with error 0.
-       The value set here first makes a zero afterwards the handler's own. */
     SetIoErr(ERROR_OBJECT_NOT_FOUND);
     if (SetFileDate((CONST_STRPTR)dos, ds)) return 0;
-    switch (IoErr()) {
-    case 0: return 0;
+    LONG error = IoErr();
+#ifndef RS_AROS_ABIV1
+    if (error == 0 && rs_fat_done(dos, ds)) return 0;
+#endif
+    switch (error) {
     case ERROR_OBJECT_NOT_FOUND: case ERROR_DIR_NOT_FOUND: case ERROR_DEVICE_NOT_MOUNTED: errno = ENOENT; break;
     case ERROR_OBJECT_IN_USE: errno = EBUSY; break;
     case ERROR_WRITE_PROTECTED: case ERROR_DISK_WRITE_PROTECTED: errno = EACCES; break;
@@ -881,36 +1024,44 @@ int rs_utimensat(int fd, const char *p, const struct timespec ts[2], int flags) 
     errno = err;
     return rc;
 }
+static int rs_futimens_locked(int fd, const struct DateStamp *ds, int set) {
+    char name[1024];
+    long handle = rs_file_handle(fd);
+    if (!handle) { errno = EBADF; return -1; }
+    if (!NameFromFH((BPTR)handle, (STRPTR)name, sizeof name)) { errno = ENOTSUP; return -1; }
+    if (!set) return 0;
+    int flags = fcntl(fd, F_GETFL);
+    struct rs_kept_date *k = NULL;
+    if (flags < 0 || (flags & O_ACCMODE) != O_RDONLY) {
+        k = malloc(sizeof *k);
+        if (!k) { errno = ENOMEM; return -1; }
+        k->handle = handle;
+        k->date = *ds;
+    }
+    if (rs_set_file_date(name, ds) < 0) { int err = errno; free(k); errno = err; return -1; }
+    free(rs_kept_take(fd)); /* an earlier time */
+    rs_kept_put(k);
+    return 0;
+}
 int rs_futimens(int fd, const struct timespec ts[2]) {
     struct DateStamp ds;
     int set = rs_file_date(ts, &ds);
     if (set < 0) return -1;
-    long handle = 0;
-    char name[1024];
-    if (__get_default_file(fd, &handle) < 0 || !handle) { errno = EBADF; return -1; }
-    if (!NameFromFH((BPTR)handle, (STRPTR)name, sizeof name)) { errno = ENOTSUP; return -1; }
-    if (!set) return 0;
-    rs_kept_written(fd); /* an earlier time */
-    if (rs_set_file_date(name, &ds) < 0) return -1;
-    int flags = fcntl(fd, F_GETFL);
-    if (flags >= 0 && (flags & O_ACCMODE) != O_RDONLY) {
-        size_t size = strlen(name) + 1;
-        struct rs_kept_date *k = malloc(sizeof *k + size);
-        if (!k) { errno = ENOMEM; return -1; }
-        k->handle = handle;
-        k->date = ds;
-        memcpy(k->name, name, size);
-        rs_kept_put(k);
-    }
-    return 0;
+    RS_FS(int, -1, rs_futimens_locked(fd, &ds, set));
 }
 
-/* The full name of the program file, for std::env::current_exe when argv[0]
- * is only the word typed in the Shell: the directory the program was loaded
- * from (PROGDIR:) and the file name, in the program's own form of names.
- * Returns 0, or -1 with errno. */
+/* The full name of the program file, for std::env::current_exe, in the
+ * program's own form of names. From a Shell file is the last part of argv[0],
+ * the word typed there, and the directory the one the program was loaded from
+ * (PROGDIR:). Without argv[0] file is NULL: Workbench started the program and
+ * names it in the first argument of its message. 0, or -1 with errno. */
 int rs_program_path(const char *file, char *buf, size_t size) {
     BPTR directory = GetProgramDir();
+    if (!file) {
+        if (!WBenchMsg || WBenchMsg->sm_NumArgs < 1 || !WBenchMsg->sm_ArgList[0].wa_Name) { errno = ENOENT; return -1; }
+        directory = WBenchMsg->sm_ArgList[0].wa_Lock;
+        file = (const char *)WBenchMsg->sm_ArgList[0].wa_Name;
+    }
     if (!directory) { errno = ENOENT; return -1; } /* a resident program */
     int lock_error = pthread_mutex_lock(&rs_fs_mutex);
     if (lock_error) { errno = lock_error; return -1; }
@@ -1047,27 +1198,49 @@ int rs_fs_handle(int fd, long *handle) { RS_FS(int, -1, __get_default_file(fd, h
 #endif
 int rs_fs_chown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, chown(p,u,g)); }
 int rs_fs_lchown(const char *p, uid_t u, gid_t g) { RS_FS(int, -1, lchown(p,u,g)); }
-/* The FAT handler of ABIv11 changes the protection and answers FALSE with
- * error 0, as for a date (rs_set_file_date). */
-static int rs_chmod_answer(int rc, int saved) {
-    if (rc < 0 && errno == 0) { errno = saved; return 0; }
+#ifdef RS_AROS_ABIV1
+int rs_fs_chmod(const char *p, mode_t m) { RS_FS(int, -1, chmod(p,m)); }
+int rs_fd_fchmod(int fd, mode_t m) { RS_FS(int, -1, fchmod(fd,m)); }
+#else
+/* See rs_fat_done. A refusal without a reason from elsewhere is EIO. */
+static int rs_chmod_answer(int rc, int saved, const char *dos) {
+    if (rc < 0 && errno == 0) {
+        if (dos && rs_fat_done(dos, NULL)) { errno = saved; return 0; }
+        errno = EIO;
+    }
     return rc;
 }
-static int rs_chmod_name(const char *p, mode_t m) { RS_FS(int, -1, chmod(p,m)); }
-int rs_fs_chmod(const char *p, mode_t m) {
+static int rs_chmod_name(const char *p, mode_t m) {
     int saved = errno;
     SetIoErr(ERROR_OBJECT_NOT_FOUND);
-    return rs_chmod_answer(rs_chmod_name(p, m), saved);
+    int rc = chmod(p, m);
+    if (rc == 0 || errno != 0) return rc;
+    char *dos = rs_dos_name_locked(p);
+    errno = 0;
+    rc = rs_chmod_answer(rc, saved, dos);
+    int err = errno;
+    free(dos);
+    errno = err;
+    return rc;
 }
-int rs_fd_fchmod(int fd, mode_t m) {
+static int rs_chmod_file(int fd, mode_t m) {
     int saved = errno;
+    char name[1024];
     SetIoErr(ERROR_OBJECT_NOT_FOUND);
-    return rs_chmod_answer(fchmod(fd, m), saved);
+    int rc = fchmod(fd, m);
+    if (rc == 0 || errno != 0) return rc;
+    long handle = rs_file_handle(fd);
+    int named = handle && NameFromFH((BPTR)handle, (STRPTR)name, sizeof name);
+    errno = 0;
+    return rs_chmod_answer(rc, saved, named ? name : NULL);
 }
+int rs_fs_chmod(const char *p, mode_t m) { RS_FS(int, -1, rs_chmod_name(p,m)); }
+int rs_fd_fchmod(int fd, mode_t m) { RS_FS(int, -1, rs_chmod_file(fd,m)); }
+#endif
 int rs_fs_openat(int fd, const char *p, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
-    RS_FS(int, -1, openat(fd,p,flags,mode));
+    RS_FS(int, -1, rs_kept_opened(openat(fd,p,flags,mode)));
 }
 int rs_fs_mkdirat(int fd, const char *p, mode_t m) { RS_FS(int, -1, mkdirat(fd,p,m)); }
 int rs_fs_unlinkat(int fd, const char *p, int f) { RS_FS(int, -1, unlinkat(fd,p,f)); }

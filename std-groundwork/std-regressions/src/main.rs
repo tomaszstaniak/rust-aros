@@ -1,14 +1,19 @@
 //! std regressions on AROS: files, processes, threads, networking, streams
 //! and the terminal. Each case runs on its own; a watchdog ends a hung run.
 //!
-//! stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]
+//! stdreg [--tty yes|no] [--net] [--fat] [--only GROUP] [--log FILE] [DIR]
+//! stdreg --exe
 //!   --tty   what stdout must be (a console, or redirected to a file)
 //!   --net   a loopback TCP/IP stack is required (otherwise SKIP)
+//!   --fat   DIR is on a FAT volume, which has limits of its own
 //!   --log   also append every line to FILE, opened and closed per line, so
 //!           it can be read while the program runs or after it hangs
 //! Prints PASS/FAIL per check, LIMIT for a recorded deviation on this target
 //! (does not fail the run), SKIP for an unavailable facility, NOTE for
 //! information, and STDREG PASS or STDREG FAIL at the end (return code 20).
+//! --exe only checks std::env::current_exe, for starts by different names.
+//! Started from Workbench (C:WBRun) it does the same and leaves the line in
+//! stdreg.workbench next to the program.
 //! A case still running after two minutes is reported as TIMEOUT; the
 //! program cannot end itself safely then (exit from another thread is not
 //! supported on AROS), so the run has to be stopped from outside.
@@ -41,10 +46,12 @@ fn say(line: &str) {
 macro_rules! say {
     ($($a:tt)*) => { say(&format!($($a)*)) };
 }
+mod dates; // after the macro it uses
 
 struct Report {
     failed: Vec<String>,
     passes: usize,
+    fat: bool,
 }
 
 fn abi() -> &'static str {
@@ -66,6 +73,14 @@ impl Report {
             Some((_, class, note)) if !ok => say!("LIMIT {class} {id}: {} ({note})", why.as_ref()),
             Some((_, class, _)) => say!("XPASS {id}: passes; recorded LIMIT {class} can go"),
             None => self.check(id, ok, why),
+        }
+    }
+    /// A check that a FAT volume cannot meet, whatever the target.
+    fn not_on_fat(&mut self, id: &str, ok: bool, why: impl AsRef<str>, note: &str) {
+        if self.fat && !ok {
+            say!("LIMIT SYSTEM {id}: {} ({note})", why.as_ref());
+        } else {
+            self.check(id, ok, why);
         }
     }
     fn check(&mut self, id: &str, ok: bool, why: impl AsRef<str>) {
@@ -673,6 +688,7 @@ fn net(r: &mut Report, _: &Path, required: bool) -> io::Result<()> {
 fn child(args: &[String]) -> ! {
     let code = match args.first().map(String::as_str) {
         Some("exit") => args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1),
+        Some("dates-exit") => dates::child_exit(&args[1]),
         Some("args") => {
             println!("{}", args[1..].join("|"));
             0
@@ -711,30 +727,52 @@ fn child(args: &[String]) -> ! {
     std::process::exit(code)
 }
 
+/// current_exe names this very file: it is there and starts like the program
+/// in memory does.
+fn exe() -> (bool, String) {
+    match env::current_exe() {
+        Ok(p) => (p.is_absolute() && p.is_file() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("stdreg")), format!("{p:?}")),
+        Err(e) => (false, e.to_string()),
+    }
+}
+
 fn main() {
+    let argv0 = env::args_os().next();
+    if argv0.is_none() || env::args().nth(1).as_deref() == Some("--exe") {
+        let (ok, what) = exe();
+        let line = format!("{} exe {what} from {argv0:?}", if ok { "PASS" } else { "FAIL" });
+        if argv0.is_none() {
+            // Workbench: no console; the current directory is the program's.
+            let _ = fs::write("stdreg.workbench", line + "\n");
+        } else {
+            println!("{line}");
+        }
+        std::process::exit(if ok { 0 } else { 20 });
+    }
     let args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--child") {
         child(&args[1..]);
     }
-    let (mut tty, mut need_net, mut base, mut only) = (None, false, None, None);
+    let (mut tty, mut need_net, mut fat, mut base, mut only) = (None, false, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--tty" => tty = it.next().map(|v| v == "yes"),
             "--net" => need_net = true,
+            "--fat" => fat = true,
             "--only" => only = it.next().cloned(),
             "--log" => {
                 let _ = LOG.set(it.next().map(Into::into).unwrap_or_default());
             }
             s if s.starts_with("--") => {
-                say!("usage: stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]");
+                say!("usage: stdreg [--tty yes|no] [--net] [--fat] [--only GROUP] [--log FILE] [DIR] | --exe");
                 std::process::exit(10)
             }
             _ => base = Some(a.clone()),
         }
     }
     watchdog();
-    let mut r = Report { failed: Vec::new(), passes: 0 };
+    let mut r = Report { failed: Vec::new(), passes: 0, fat };
     use std::io::IsTerminal;
     let terminal = (io::stdin().is_terminal(), io::stdout().is_terminal(), io::stderr().is_terminal());
     say!("NOTE terminal stdin {} stdout {} stderr {}", terminal.0, terminal.1, terminal.2);
@@ -755,7 +793,7 @@ fn main() {
         std::process::exit(20)
     }
     say!("root {root:?}");
-    let cases: [(&str, Case); 7] = [("files", files), ("paths", paths), ("threads", threads), ("panics", panics), ("stacks", own_stacks), ("process", process), ("streams", streams)];
+    let cases: [(&str, Case); 8] = [("files", files), ("dates", dates::run), ("paths", paths), ("threads", threads), ("panics", panics), ("stacks", own_stacks), ("process", process), ("streams", streams)];
     let wanted = |name: &str| only.as_deref().is_none_or(|o: &str| o == name);
     for (name, f) in cases {
         if wanted(name) {

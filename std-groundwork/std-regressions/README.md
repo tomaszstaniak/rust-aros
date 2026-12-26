@@ -2,7 +2,9 @@
 
 `stdreg` exercises the parts of std applications rely on: files (I/O, seek,
 truncate, metadata, copy, rename, directories, canonicalize, advisory locks,
-remove_dir_all), stacks of the program's own (a call on another stack and
+remove_dir_all), file times set on open files (after a rename, with another
+file under the old name, failed and empty writes, duplicated descriptors,
+closing from several threads, the end of the program), stacks of the program's own (a call on another stack and
 coroutines on a busy system), paths (std's path rules, temp_dir, canonicalize, current_dir,
 current_exe and Command use names of one kind), threads (spawn and join, names, scoped threads, channels,
 condition variables with and without timeout, Mutex owner relock and
@@ -21,12 +23,18 @@ Export `AROS_GCC`, `AROS_SDK` and `AROS_RUST_TOOLCHAIN` (a toolchain made by
 `tools/common-sysroot.py`).
 
 In a Shell: `Stack 2000000`, then
-`stdreg [--tty yes|no] [--net] [--only GROUP] [--log FILE] [DIR]`. `--tty` states whether
+`stdreg [--tty yes|no] [--net] [--only GROUP] [--fat] [--log FILE] [DIR]`. `--tty` states whether
 stdout is a console (`yes`) or redirected (`no`); `--net` makes a missing
 TCP/IP stack a failure instead of `SKIP`; `--only` runs one group (`files`,
-`paths`, `threads`, `panics`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
-opening and closing it per line, so the result survives a hang. The program
-runs itself as the child for the process cases.
+`dates`, `paths`, `threads`, `panics`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
+opening and closing it per line, so the result survives a hang; `--fat` says
+that `DIR` is on a FAT volume, whose times and protection are coarser. The
+program runs itself as the child for the process cases.
+
+`stdreg --exe` prints what `current_exe` answers and fails unless it is the
+program. Try it by name, by relative and full path and through `Path`. Started
+from Workbench (give it an icon of its own, then `WBRun`), the program writes
+the same check to `stdreg.workbench` beside itself.
 
 Output: `PASS`/`FAIL` per check, `LIMIT SYSTEM`/`LIMIT PORT` where a check
 has a recorded deviation on that target (named in the source next to the
