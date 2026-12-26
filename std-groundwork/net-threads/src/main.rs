@@ -49,8 +49,21 @@ impl Report {
     fn case(&mut self, name: &str, f: impl FnOnce() -> Result<String, String>) {
         say!("STEP {name}");
         let start = Instant::now();
+        let before = free_sockets();
         let result = f();
         let ms = start.elapsed().as_millis();
+        // What a case opened is closed again when it ends.
+        let mut after = free_sockets();
+        for _ in 0..20 {
+            if after >= before { break }
+            thread::sleep(Duration::from_millis(50));
+            after = free_sockets();
+        }
+        let result = if after < before && !name.ends_with("churn") {
+            result.and_then(|n| Err(format!("{} sockets left open ({n})", before - after)))
+        } else {
+            result
+        };
         self.check(name, result.map(|n| format!("{n} ({ms} ms)")).map_err(|e| format!("{e} ({ms} ms)")));
     }
 }
@@ -245,6 +258,94 @@ fn errors() -> Result<String, String> {
     }
 }
 
+/// How many sockets this thread can still open.
+fn free_sockets() -> usize {
+    std::iter::from_fn(|| UdpSocket::bind("127.0.0.1:0").ok()).take(4096).collect::<Vec<_>>().len()
+}
+
+/// As many sockets as there are, then more, then all over again. The 64 (32
+/// on ABIv11) are the program's with a shared base, otherwise the thread's.
+fn limit() -> Result<String, String> {
+    let mut counts = Vec::new();
+    for round in 0..3 {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(text)?;
+        let addr = listener.local_addr().map_err(text)?;
+        let mut held = Vec::new();
+        let full = loop {
+            match UdpSocket::bind("127.0.0.1:0") {
+                Ok(s) => held.push(s),
+                Err(e) => break e,
+            }
+            if held.len() > 4096 {
+                return Err("no limit found".into());
+            }
+        };
+        let too_many = |e: &io::Error| e.raw_os_error() == Some(24);
+        if !too_many(&full) {
+            return Err(format!("round {round}: socket: {}", text(full)));
+        }
+        match TcpStream::connect(addr) {
+            Err(e) if too_many(&e) => {}
+            other => return Err(format!("round {round}: connect without a socket left: {other:?}")),
+        }
+        // One place is enough to connect, but not to accept as well.
+        held.pop();
+        let mut client = TcpStream::connect(addr).map_err(|e| format!("round {round}: connect: {}", text(e)))?;
+        match listener.accept() {
+            Err(e) if too_many(&e) => {}
+            other => return Err(format!("round {round}: accept without a socket left: {other:?}")),
+        }
+        counts.push(held.len() + 2);
+        // The refused connection is still there when there is room again.
+        held.pop();
+        let (mut server, _) = listener.accept().map_err(|e| format!("round {round}: accept after closing one: {}", text(e)))?;
+        server.write_all(b"data").map_err(text)?;
+        let mut got = [0; 4];
+        client.read_exact(&mut got).map_err(|e| format!("round {round}: read: {}", text(e)))?;
+        // Files are counted apart from sockets.
+        std::fs::metadata(std::env::current_exe().map_err(text)?).map_err(|e| format!("a file, with no socket left: {}", text(e)))?;
+        drop((client, held, listener));
+        exchange(5).map_err(|e| format!("round {round}: after closing: {e}"))?;
+    }
+    if counts.iter().any(|c| *c != counts[0]) {
+        return Err(format!("sockets were lost: {counts:?}"));
+    }
+    if counts[0] != if cfg!(target_abi = "abiv1") { 64 } else { 32 } {
+        return Err(format!("{} sockets", counts[0]));
+    }
+    Ok(format!("{} sockets, three times", counts[0]))
+}
+
+/// Open files must not cost sockets. On mainline both get their numbers from
+/// one table of the whole system, so sockets come out above 63 here, where
+/// waiting for them needs larger sets than fd_set.
+fn beside_files() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(text)?;
+    let before = free_sockets();
+    let files = (0..70).map(|_| std::fs::File::open(&exe)).collect::<io::Result<Vec<_>>>().map_err(text)?;
+    let beside = free_sockets();
+    if beside != before {
+        return Err(format!("{before} sockets, but {beside} with {} files open", files.len()));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(text)?;
+    let addr = listener.local_addr().map_err(text)?;
+    let mut client = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(text)?;
+    let (mut server, _) = listener.accept().map_err(text)?;
+    client.set_read_timeout(Some(Duration::from_millis(200))).map_err(text)?;
+    let start = Instant::now();
+    match client.read(&mut [0; 4]) {
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) && start.elapsed() >= Duration::from_millis(150) => {}
+        other => return Err(format!("read without data: {other:?} after {:?}", start.elapsed())),
+    }
+    server.write_all(b"data").map_err(text)?;
+    let mut got = [0; 4];
+    client.read_exact(&mut got).map_err(text)?;
+    exchange(5)?;
+    #[cfg(feature = "tokio")]
+    asynchronous::short()?;
+    Ok(format!("{beside} sockets beside {} files", files.len()))
+}
+
 /// errno is the caller's: threads that fail in different ways at once.
 fn error_isolation() -> Result<String, String> {
     let port = {
@@ -381,6 +482,10 @@ mod asynchronous {
         Ok(format!("{tasks} connections x {rounds}, a task ran on up to {most} thread(s)"))
     }
 
+    pub fn short() -> Result<String, String> {
+        current()?.block_on(limited(talk(4, 5)))
+    }
+
     async fn fetch(name: &str) -> Result<String, String> {
         let addr = tokio::net::lookup_host((name, 80)).await.map_err(text)?.next().ok_or("no address")?;
         let mut s = tokio::net::TcpStream::connect(addr).await.map_err(text)?;
@@ -464,6 +569,7 @@ fn main() {
         }
     };
     say!("MODE {mode:?}");
+    say!("NOTE sockets {}", free_sockets());
     if leave {
         if let Err(e) = leave_blocked(mode) {
             say!("NETTHREADS FAIL leave: {e}");
@@ -489,6 +595,9 @@ fn main() {
     r.case("errors.isolation", error_isolation);
     #[cfg(feature = "tokio")]
     asynchronous::run(&mut r, mode, names.first().map(String::as_str));
+    r.case("limit.main", limit);
+    r.case("limit.thread", || on_thread(limit));
+    r.case("limit.beside_files", beside_files);
     r.case("threads.churn", || churn(count, mode));
     if r.failed.is_empty() {
         say!("NETTHREADS PASS {} checks", r.passes);

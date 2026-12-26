@@ -11,7 +11,7 @@ What another thread may do with a socket depends on the TCP/IP stack, and
 | Using a socket on another thread | works | fails with `ENOTSUP` (`ErrorKind::Unsupported`) |
 | Dropping a socket on another thread | closes it at once | closes it at the owner's next socket call or when the owner ends |
 | Sockets left open by a thread that ends | stay open | are closed |
-| Limit | 64 sockets in the program | 64 sockets per thread |
+| Limit | 64 sockets in the program, however many files are open | 64 sockets per thread, 32 on ABIv11 |
 | Tokio | `current_thread` and `multi_thread` | `current_thread`, with the runtime and all its sockets on one thread |
 
 `bsdsocket.library` was made to be opened by each task for itself. Newer
@@ -38,4 +38,8 @@ Details:
   program on ABIv1. On ABIv11 the program waits for all its threads first,
   whatever they are doing, so end them before `main` returns.
 
-`std-groundwork/net-threads` is the test program.
+* HTTPS works through reqwest with rustls and aws-lc: certificates, names,
+  dates and TLS versions are checked.
+
+`std-groundwork/net-threads` tests sockets, `std-groundwork/https-reqwest`
+tests HTTPS.

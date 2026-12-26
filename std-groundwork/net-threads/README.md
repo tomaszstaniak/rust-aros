@@ -32,6 +32,10 @@ other threads are still waiting on sockets; it must return to the Shell
 (ABIv1; on ABIv11 programs wait for their threads, and the case is skipped).
 `--log` appends every line to `FILE`.
 
+The `limit` cases open sockets until there are no more, close them and start
+again, three times, and do the same with 70 files open. Every case must leave
+as many free sockets as it found; `NOTE sockets N` is the number at the start.
+
 The first line is `MODE Shared` or `MODE PerThread`. Then come `STEP` before
 and `PASS` or `FAIL` after each case, and at the end `NETTHREADS PASS`
 (return code 0) or `NETTHREADS FAIL` (20).

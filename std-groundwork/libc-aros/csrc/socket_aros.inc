@@ -53,6 +53,22 @@ static int rs_net_key_made;
  * namespaces, and two bases can both have a socket 3. */
 #define RS_SOCKET_TAG 0x40000000
 #define RS_SOCKET_SLOTS 1024
+/* Sockets one base may have, as the program sees it. The stack's own numbers
+ * say nothing about that: with fd.library (mainline since November 2026) they
+ * are given out for the whole system, files included, and pass 63 once other
+ * programs hold enough. The sets for WaitSelect therefore have room for more
+ * than an fd_set; the stack takes as many bits as it is told. */
+#ifdef RS_AROS_ABIV1
+#define RS_SOCKETS 64
+#else
+/* The 64-bit stack of ABIv11 looks for a free number in 32-bit words with
+ * 64-bit arithmetic: with 0 to 31 taken it gives out 0 again, over the socket
+ * that has it. */
+#define RS_SOCKETS 32
+#endif
+#define RS_SOCKET_NUMBERS 4096
+struct rs_socket_set { unsigned long bits[RS_SOCKET_NUMBERS / (8 * sizeof(unsigned long))]; };
+#define RS_SET(s) ((fd_set *)(void *)(s).bits)
 struct rs_socket_slot { struct rs_net *net; int raw; unsigned char live, pending, connecting; int fdflags, status, error; };
 static struct rs_socket_slot rs_socket_slots[RS_SOCKET_SLOTS];
 static int rs_socket_tagged(int fd) { return fd >= RS_SOCKET_TAG; }
@@ -193,18 +209,30 @@ static struct rs_socket_slot *rs_socket_mine(int fd)
     if (!slot->net->shared && slot->net->owner != FindTask(NULL)) { errno = ENOTSUP; return NULL; }
     return rs_socket_drain(slot->net) < 0 ? NULL : slot;
 }
+/* Asked before the stack makes a socket: afterwards is too late on ABIv11,
+ * and a connection refused by accept stays in the queue. */
+static int rs_socket_room(struct rs_net *net)
+{
+    int open = 0;
+    Forbid();
+    for (int i = 0; i < RS_SOCKET_SLOTS; i++) open += rs_socket_slots[i].live && rs_socket_slots[i].net == net;
+    Permit();
+    if (open < RS_SOCKETS) return 1;
+    errno = EMFILE;
+    return 0;
+}
 static int rs_socket_wrap(struct rs_net *net, int raw)
 {
     struct Library *SocketBase = net->base;
     if (raw < 0) return -1;
-    if (raw < FD_SETSIZE)
-        for (int i = 0; i < RS_SOCKET_SLOTS; i++) {
-            Forbid();
-            int free_slot = !rs_socket_slots[i].live;
-            if (free_slot) rs_socket_slots[i] = (struct rs_socket_slot){.net = net, .raw = raw, .live = 1, .status = O_RDWR};
-            Permit();
-            if (free_slot) return RS_SOCKET_TAG + i;
-        }
+    if (raw < RS_SOCKET_NUMBERS) {
+        int slot = 0;
+        Forbid();
+        while (slot < RS_SOCKET_SLOTS && rs_socket_slots[slot].live) slot++;
+        if (slot < RS_SOCKET_SLOTS) rs_socket_slots[slot] = (struct rs_socket_slot){.net = net, .raw = raw, .live = 1, .status = O_RDWR};
+        Permit();
+        if (slot < RS_SOCKET_SLOTS) return RS_SOCKET_TAG + slot;
+    }
     CloseSocket(raw); errno = EMFILE; return -1;
 }
 
@@ -268,7 +296,7 @@ ADD2EXIT(rs_close_sockets, -1);
     struct rs_net *net = slot->net; struct Library *SocketBase = net->base; int raw = slot->raw; \
     (void)SocketBase; (void)raw
 
-int rs_socket(int d, int t, int p) { NEEDSOCK; return rs_socket_wrap(net, rs_net_result(net, socket(d, t, p))); }
+int rs_socket(int d, int t, int p) { NEEDSOCK; if (!rs_socket_room(net)) return -1; return rs_socket_wrap(net, rs_net_result(net, socket(d, t, p))); }
 int rs_connect(int s, const struct sockaddr *a, socklen_t l) {
     SOCKET_FD(s);
     int rc = rs_net_result(net, connect(raw, (struct sockaddr *)a, l));
@@ -293,7 +321,7 @@ static int rs_connect_failed(struct rs_socket_slot *slot)
 }
 int rs_bind(int s, const struct sockaddr *a, socklen_t l) { SOCKET_FD(s); return rs_net_result(net, bind(raw, (struct sockaddr *)a, l)); }
 int rs_listen(int s, int b) { SOCKET_FD(s); return rs_net_result(net, listen(raw, b)); }
-int rs_accept(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); return rs_socket_wrap(net, rs_net_result(net, accept(raw, a, l))); }
+int rs_accept(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); if (!rs_socket_room(net)) return -1; return rs_socket_wrap(net, rs_net_result(net, accept(raw, a, l))); }
 long rs_send(int s, const void *b, size_t n, int f) { SOCKET_FD(s); return rs_net_result(net, send(raw, b, n, f)); }
 long rs_recv(int s, void *b, size_t n, int f) { SOCKET_FD(s); return rs_net_result(net, recv(raw, b, n, f)); }
 long rs_sendto(int s, const void *b, size_t n, int f, const struct sockaddr *a, socklen_t l) {

@@ -129,8 +129,7 @@ int rs_selector_wait(void *context, struct rs_pollfd *fds, size_t n, int64_t mic
         return rs_selector_wait_local(s, micros);
     }
     NEEDSOCK;
-    fd_set readset, writeset;
-    FD_ZERO(&readset); FD_ZERO(&writeset);
+    struct rs_socket_set readset = {0}, writeset = {0};
     int max = -1;
     for (size_t i = 0; i < n; i++) {
         fds[i].revents = 0;
@@ -138,15 +137,15 @@ int rs_selector_wait(void *context, struct rs_pollfd *fds, size_t n, int64_t mic
         if (!slot) return -1;
         int raw = slot->raw;
         if (fds[i].events & ~5) { errno = ENOTSUP; return -1; }
-        if (fds[i].events & 1) FD_SET(raw, &readset);
-        if (fds[i].events & 4) FD_SET(raw, &writeset);
+        if (fds[i].events & 1) FD_SET(raw, RS_SET(readset));
+        if (fds[i].events & 4) FD_SET(raw, RS_SET(writeset));
         if (fds[i].events && raw > max) max = raw;
     }
     struct timeval timeout;
     timeout.tv_sec = micros < 0 ? 0 : micros / 1000000;
     timeout.tv_usec = micros < 0 ? 0 : micros % 1000000;
     ULONG signals = s->mask;
-    int result = WaitSelect(max + 1, &readset, &writeset, NULL,
+    int result = WaitSelect(max + 1, RS_SET(readset), RS_SET(writeset), NULL,
                             micros < 0 ? NULL : &timeout, &signals);
     if (rs_net_result(net, result) < 0) return -1;
     int count = 0;
@@ -154,8 +153,8 @@ int rs_selector_wait(void *context, struct rs_pollfd *fds, size_t n, int64_t mic
         struct rs_socket_slot *slot = rs_socket_mine(fds[i].fd);
         if (!slot) return -1;
         int raw = slot->raw;
-        if ((fds[i].events & 1) && FD_ISSET(raw, &readset)) fds[i].revents |= 1;
-        if ((fds[i].events & 4) && FD_ISSET(raw, &writeset)) fds[i].revents |= 4;
+        if ((fds[i].events & 1) && FD_ISSET(raw, RS_SET(readset))) fds[i].revents |= 1;
+        if ((fds[i].events & 4) && FD_ISSET(raw, RS_SET(writeset))) fds[i].revents |= 4;
         if (fds[i].revents) count++;
     }
     return count;

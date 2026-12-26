@@ -714,7 +714,7 @@ int poll(struct rs_pollfd *fds, unsigned long n, int timeout) {
         }
     }
     NEEDSOCK;
-    fd_set r, w, e; FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&e);
+    struct rs_socket_set r = {0}, w = {0}, e = {0};
     int max = -1, invalid = 0;
     for (unsigned long i = 0; i < n; i++) {
         fds[i].revents = 0;
@@ -727,21 +727,21 @@ int poll(struct rs_pollfd *fds, unsigned long n, int timeout) {
            mask leaves a registered socket idle, as used by edge-triggered
            selectors until they rearm it. */
         if (fds[i].events & ~0x5) { errno = ENOTSUP; return -1; }
-        if (fds[i].events & 0x1) FD_SET(raw, &r);
-        if (fds[i].events & 0x4) FD_SET(raw, &w);
+        if (fds[i].events & 0x1) FD_SET(raw, RS_SET(r));
+        if (fds[i].events & 0x4) FD_SET(raw, RS_SET(w));
         if (raw > max) max = raw;
     }
     if (invalid) timeout = 0;
     struct timeval tv; tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000;
-    int rc = rs_net_result(net, WaitSelect(max + 1, &r, &w, &e, timeout < 0 ? NULL : &tv, NULL));
+    int rc = rs_net_result(net, WaitSelect(max + 1, RS_SET(r), RS_SET(w), RS_SET(e), timeout < 0 ? NULL : &tv, NULL));
     if (rc < 0) return -1;
     int cnt = invalid;
     for (unsigned long i = 0; i < n; i++) {
         if (fds[i].fd < 0 || fds[i].revents) continue;
         struct rs_socket_slot *slot = rs_socket_slot(fds[i].fd);
         if (!slot) { fds[i].revents = 0x20; cnt++; continue; }
-        if ((fds[i].events & 0x1) && FD_ISSET(slot->raw, &r)) fds[i].revents |= 0x1;
-        if ((fds[i].events & 0x4) && FD_ISSET(slot->raw, &w)) {
+        if ((fds[i].events & 0x1) && FD_ISSET(slot->raw, RS_SET(r))) fds[i].revents |= 0x1;
+        if ((fds[i].events & 0x4) && FD_ISSET(slot->raw, RS_SET(w))) {
             fds[i].revents |= 0x4;
             if (rs_connect_failed(slot)) fds[i].revents |= 0x8 | 0x10; /* POLLERR, POLLHUP */
         }
