@@ -103,10 +103,10 @@ The official-profile tests need a prepared source tree in
 
 ## Limitations
 
-- `aarch64-v1-raspi`: std compiles, but the C bridge of the imported PAL
-  assumes the 32-byte `pthread_attr_t` of SDKs before November 2026. With a
-  later one `acceptance/sdk-contract.c` stops the build. Use
-  `aarch64-v1-raspi-unix`.
+- `aarch64-v1-raspi` stays for programs that already use it; new ones take
+  `aarch64-v1-raspi-unix`. The C bridge of the imported PAL needs the patch in
+  `patches/aarch64-bridge` with SDKs since November 2026, whose
+  `pthread_attr_t` is larger; `tools/build-acceptance.py` applies it.
 - Which threads may use a socket depends on the TCP/IP stack; see
   `networking.md`.
 - Forced process termination is not supported.
@@ -115,6 +115,12 @@ The official-profile tests need a prepared source tree in
 - Files have one time, the time of modification. A request to set only the
   access time is refused, and so is a time before 1978. FAT stores times in
   steps of two seconds.
+- AROS stamps a changed file when it is closed. A time set on an open file is
+  therefore set once more after the last of its descriptors is closed. If that
+  fails, `close` reports it; dropping a `File` hides the error, as on every
+  system.
+- FAT makes a file read-only only when it is protected from writing and from
+  deletion. `set_permissions` with read-only succeeds there without effect.
 - On ABIv11, a FAT volume still reports the old length right after
   `File::set_len` on an open file, and appending does not change a file's
   time.

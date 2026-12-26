@@ -41,6 +41,7 @@ This reservation is not asserted to be a native AROS requirement. x86_64 uses
 the older AROS One v11 SDK / GCC 10.5.0. Host and target compilation always use
 the explicitly selected Rust wrapper, including Cargo build scripts.
 
+The bridge gets the patches in `patches/aarch64-bridge` in a copy of its own.
 The ARM SDK contract compilation checks time/pthread widths, offsets and
 synchronization buffer alignment/capacity against its actual headers. File
 metadata crosses Jonx's C bridge; it does not reuse v11 stat bindings.

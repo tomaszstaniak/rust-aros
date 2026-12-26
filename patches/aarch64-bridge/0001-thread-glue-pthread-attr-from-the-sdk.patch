@@ -1,0 +1,46 @@
+aros_thread_glue: take pthread_attr_t from the SDK
+
+Applies to hosted/rust/aros_thread_glue.c of pomaros-hosted 3bc9359d439f.
+
+The file declares its own 32-byte pthread_attr_t. AROS commit ddd41377d3
+(30 October 2026, CPU affinity) made the library's one larger, 168 bytes on
+AArch64, and pthread_attr_init then wrote over the neighbouring variables: a
+started thread ran from address 0. aros_sync_glue.c, next to it, includes
+<pthread.h> already; with the same here the size always fits the library.
+
+---
+--- a/hosted/rust/aros_thread_glue.c
++++ b/hosted/rust/aros_thread_glue.c
+@@ -18,28 +18,11 @@
+ #include <dos/dosextens.h>
+ #include <exec/nodes.h>
+ 
+-typedef unsigned int pthread_t;
++/* The library writes the whole attribute, whose size has changed (CPU affinity,
++ * 30 October 2026): take it from the SDK the program is linked with. */
++#include <pthread.h>
++#include <sched.h>
+ 
+-struct sched_param { int sched_priority; };
+-struct pthread_attr {
+-    void  *stackaddr;
+-    unsigned long stacksize;
+-    int    detachstate;
+-    struct sched_param param;
+-    int    inheritsched;
+-    int    contentionscope;
+-};
+-typedef struct pthread_attr pthread_attr_t;
+-
+-extern int  pthread_attr_init(pthread_attr_t *attr);
+-extern int  pthread_attr_destroy(pthread_attr_t *attr);
+-extern int  pthread_attr_setstacksize(pthread_attr_t *attr, unsigned long stacksize);
+-extern int  pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+-                           void *(*start)(void *), void *arg);
+-extern int  pthread_join(pthread_t thread, void **value_ptr);
+-extern int  pthread_detach(pthread_t thread);
+-extern int  sched_yield(void);
+-
+ /* Trampoline: pthread threads are their own DOS Processes, and
+  * pr_WindowPtr is per-Process — the main()'s "-1, never pop insert-volume
+  * requesters" setting does NOT inherit. Without this, any worker-thread

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -92,8 +93,13 @@ def main():
     run(cargo, env=env)
     sources = [ROOT / 'acceptance/main.c']
     if arm:
+        # The pinned checkout stays as it is; the patches go on a copy.
+        bridge = a.out / 'bridge'
+        shutil.copytree(a.glue / 'hosted/rust', bridge / 'hosted/rust')
+        for patch in sorted((ROOT / 'patches/aarch64-bridge').glob('*.patch')):
+            run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-d', bridge, '-i', patch])
         sources += [ROOT / 'acceptance/sdk-contract.c']
-        sources += [a.glue / 'hosted/rust' / (name + '.c') for name in
+        sources += [bridge / 'hosted/rust' / (name + '.c') for name in
                     ['aros_fs_glue', 'aros_thread_glue', 'aros_sync_glue', 'aros_env_glue',
                      'aros_process_glue', 'aros_proc_glue', 'aros_net_glue']]
     objects = []
