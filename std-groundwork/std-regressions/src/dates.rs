@@ -5,7 +5,7 @@ use crate::{say, Report};
 use std::{
     ffi::c_int,
     fs, io::{self, Write},
-    os::{fd::AsRawFd, unix::fs::{FileExt, PermissionsExt}},
+    os::{fd::{AsRawFd, IntoRawFd}, unix::fs::{FileExt, PermissionsExt}},
     path::Path,
     process::Command,
     sync::{Arc, Barrier},
@@ -15,6 +15,7 @@ use std::{
 
 // The functions libc::ftruncate and libc::dup2 are on AROS.
 unsafe extern "C" {
+    fn rs_fd_close(fd: c_int) -> c_int;
     fn rs_fd_ftruncate(fd: c_int, length: i64) -> c_int;
     fn rs_fd_dup2(fd: c_int, target: c_int) -> c_int;
 }
@@ -46,6 +47,82 @@ pub fn child_exit(p: &str) -> i32 {
         }
         Err(_) => 1,
     }
+}
+
+/// Closes the file and says how that went, which dropping it does not.
+fn close(f: fs::File) -> io::Result<()> {
+    match unsafe { rs_fd_close(f.into_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Files whose full name is longer than any buffer in the way: that of a DOS
+/// packet (255) and the 1024 bytes C code likes. They are reached through the
+/// current directory, one step at a time. The longer ones only with --deep:
+/// SFS builds full names in 520 bytes without looking and brings the system
+/// down (mainline nightly 20261214, the same source in ABIv11).
+fn far_down(r: &mut Report, dir: &Path) -> io::Result<()> {
+    // stat of ABIv11 looks a file up by its full name and gives up here, even
+    // with error 0, so nothing could be read back; and the way back leaves a
+    // lock on a directory, which then cannot be removed.
+    if crate::abi() == "v11" {
+        say!("LIMIT SYSTEM dates.path_300: stat does not reach this deep");
+        return Ok(());
+    }
+    let home = std::env::current_dir()?;
+    let step = "d".repeat(50);
+    std::env::set_current_dir(dir)?;
+    let mut depth = 0;
+    let mut result = Ok(());
+    'down: for (id, steps) in [("dates.path_300", 6), ("dates.path_1200", 24)] {
+        if steps > 6 && !r.deep {
+            say!("SKIP {id}: needs --deep");
+            break;
+        }
+        while depth < steps {
+            if let Err(e) = fs::create_dir(&step).and_then(|()| std::env::set_current_dir(&step)) {
+                say!("NOTE {id}: no deeper than {depth} directories here: {e}");
+                break 'down;
+            }
+            depth += 1;
+        }
+        let mut one = |what: &str, f: &dyn Fn() -> io::Result<SystemTime>| {
+            let t = f();
+            r.check(&format!("{id}.{what}"), matches!(t, Ok(t) if same(t, at(1_000_000_000))), format!("{t:?}"));
+        };
+        one("open", &|| {
+            close(dated(Path::new("far"), at(1_000_000_000))?)?;
+            time(Path::new("far"))
+        });
+        one("append", &|| {
+            fs::write("more", "x")?;
+            let mut f = fs::OpenOptions::new().append(true).open("more")?;
+            f.write_all(b"y")?;
+            f.set_modified(at(1_000_000_000))?;
+            close(f)?;
+            time(Path::new("more"))
+        });
+        one("read_only", &|| {
+            fs::write("still", "x")?;
+            let f = fs::File::open("still")?;
+            f.set_modified(at(1_000_000_000))?;
+            close(f)?;
+            time(Path::new("still"))
+        });
+    }
+    // Back up, one directory at a time as well.
+    for _ in 0..depth {
+        for f in ["far", "more", "still"] {
+            let _ = fs::remove_file(f);
+        }
+        if let Err(e) = std::env::set_current_dir("..").and_then(|()| fs::remove_dir(&step)) {
+            result = Err(e);
+            break;
+        }
+    }
+    std::env::set_current_dir(home)?;
+    result
 }
 
 /// posixc protects only against writing.
@@ -143,6 +220,42 @@ pub fn run(r: &mut Report, root: &Path) -> io::Result<()> {
     let s = Command::new(&me).args(["--child", "dates-exit"]).arg(p("exit")).status()?;
     let t = time(&p("exit"))?;
     r.check("dates.open_at_exit", s.success() && same(t, old), format!("{s:?} {t:?}"));
+
+    say!("STEP dates.names");
+    // DOS can tell 106 or 107 bytes of a name; SFS stores 100, FAT 255.
+    for n in [100, 107, 150] {
+        let name = p(&"n".repeat(n));
+        let id = format!("dates.name_{n}");
+        match fs::File::create(&name) {
+            Err(e) => say!("NOTE {id}: no such name here: {e}"),
+            Ok(mut f) => {
+                f.write_all(b"x")?;
+                let set = f.set_modified(old);
+                let closed = close(f);
+                let t = time(&name)?;
+                if n > 100 {
+                    // Set, or an error: never lost without a word.
+                    r.check(&id, same(t, old) || set.is_err() || closed.is_err(), format!("{set:?} {closed:?} {t:?}"));
+                    say!("NOTE {id} set {set:?} close {closed:?}");
+                    // A directory on FAT does not list such a name in full.
+                    fs::remove_file(&name)?;
+                } else {
+                    r.check(&id, set.is_ok() && closed.is_ok() && same(t, old), format!("{set:?} {closed:?} {t:?}"));
+                }
+            }
+        }
+    }
+    say!("STEP dates.removed");
+    let f = dated(&p("removed"), old)?;
+    match fs::remove_file(p("removed")) {
+        Ok(()) => {
+            let closed = close(f);
+            r.check("dates.removed", closed.is_ok() && !p("removed").exists(), format!("{closed:?}"));
+        }
+        Err(e) => say!("NOTE dates.removed: an open file cannot be removed here: {e}"),
+    }
+    say!("STEP dates.far_down");
+    far_down(r, root)?;
 
     say!("STEP dates.permissions");
     fs::write(p("mode"), "m")?;

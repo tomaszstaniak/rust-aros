@@ -1,11 +1,13 @@
 //! std regressions on AROS: files, processes, threads, networking, streams
 //! and the terminal. Each case runs on its own; a watchdog ends a hung run.
 //!
-//! stdreg [--tty yes|no] [--net] [--fat] [--only GROUP] [--log FILE] [DIR]
+//! stdreg [--tty yes|no] [--net] [--fat] [--deep] [--only GROUP] [--log FILE] [DIR]
 //! stdreg --exe
 //!   --tty   what stdout must be (a console, or redirected to a file)
 //!   --net   a loopback TCP/IP stack is required (otherwise SKIP)
 //!   --fat   DIR is on a FAT volume, which has limits of its own
+//!   --deep  DIR takes files whose full name is longer than 1024 bytes; never
+//!           on SFS, whose handler that brings down
 //!   --log   also append every line to FILE, opened and closed per line, so
 //!           it can be read while the program runs or after it hangs
 //! Prints PASS/FAIL per check, LIMIT for a recorded deviation on this target
@@ -52,6 +54,7 @@ struct Report {
     failed: Vec<String>,
     passes: usize,
     fat: bool,
+    deep: bool,
 }
 
 fn abi() -> &'static str {
@@ -753,26 +756,27 @@ fn main() {
     if args.first().map(String::as_str) == Some("--child") {
         child(&args[1..]);
     }
-    let (mut tty, mut need_net, mut fat, mut base, mut only) = (None, false, false, None, None);
+    let (mut tty, mut need_net, mut fat, mut deep, mut base, mut only) = (None, false, false, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--tty" => tty = it.next().map(|v| v == "yes"),
             "--net" => need_net = true,
             "--fat" => fat = true,
+            "--deep" => deep = true,
             "--only" => only = it.next().cloned(),
             "--log" => {
                 let _ = LOG.set(it.next().map(Into::into).unwrap_or_default());
             }
             s if s.starts_with("--") => {
-                say!("usage: stdreg [--tty yes|no] [--net] [--fat] [--only GROUP] [--log FILE] [DIR] | --exe");
+                say!("usage: stdreg [--tty yes|no] [--net] [--fat] [--deep] [--only GROUP] [--log FILE] [DIR] | --exe");
                 std::process::exit(10)
             }
             _ => base = Some(a.clone()),
         }
     }
     watchdog();
-    let mut r = Report { failed: Vec::new(), passes: 0, fat };
+    let mut r = Report { failed: Vec::new(), passes: 0, fat, deep };
     use std::io::IsTerminal;
     let terminal = (io::stdin().is_terminal(), io::stdout().is_terminal(), io::stderr().is_terminal());
     say!("NOTE terminal stdin {} stdout {} stderr {}", terminal.0, terminal.1, terminal.2);
@@ -790,6 +794,7 @@ fn main() {
     let root = std::path::PathBuf::from(&base).join(format!("stdreg-{}", std::process::id()));
     if let Err(e) = fs::create_dir(&root) {
         say!("STDREG FAIL setup {root:?}: {e}");
+        DONE.store(true, std::sync::atomic::Ordering::SeqCst);
         std::process::exit(20)
     }
     say!("root {root:?}");

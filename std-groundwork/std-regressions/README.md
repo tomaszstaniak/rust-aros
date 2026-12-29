@@ -4,7 +4,8 @@
 truncate, metadata, copy, rename, directories, canonicalize, advisory locks,
 remove_dir_all), file times set on open files (after a rename, with another
 file under the old name, failed and empty writes, duplicated descriptors,
-closing from several threads, the end of the program), stacks of the program's own (a call on another stack and
+closing from several threads, the end of the program, long names and deep
+directories), stacks of the program's own (a call on another stack and
 coroutines on a busy system), paths (std's path rules, temp_dir, canonicalize, current_dir,
 current_exe and Command use names of one kind), threads (spawn and join, names, scoped threads, channels,
 condition variables with and without timeout, Mutex owner relock and
@@ -23,13 +24,15 @@ Export `AROS_GCC`, `AROS_SDK` and `AROS_RUST_TOOLCHAIN` (a toolchain made by
 `tools/common-sysroot.py`).
 
 In a Shell: `Stack 2000000`, then
-`stdreg [--tty yes|no] [--net] [--only GROUP] [--fat] [--log FILE] [DIR]`. `--tty` states whether
+`stdreg [--tty yes|no] [--net] [--only GROUP] [--fat] [--deep] [--log FILE] [DIR]`. `--tty` states whether
 stdout is a console (`yes`) or redirected (`no`); `--net` makes a missing
 TCP/IP stack a failure instead of `SKIP`; `--only` runs one group (`files`,
 `dates`, `paths`, `threads`, `panics`, `stacks`, `process`, `streams`, `net`); `--log` appends every line to FILE,
 opening and closing it per line, so the result survives a hang; `--fat` says
-that `DIR` is on a FAT volume, whose times and protection are coarser. The
-program runs itself as the child for the process cases.
+that `DIR` is on a FAT volume, whose times and protection are coarser;
+`--deep` adds files whose full name is longer than 1024 bytes. Never use
+`--deep` on SFS: its handler builds full names in 520 bytes without a check
+and crashes. The program runs itself as the child for the process cases.
 
 `stdreg --exe` prints what `current_exe` answers and fails unless it is the
 program. Try it by name, by relative and full path and through `Path`. Started
