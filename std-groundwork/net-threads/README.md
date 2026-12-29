@@ -36,6 +36,14 @@ The `limit` cases open sockets until there are no more, close them and start
 again, three times, and do the same with 70 files open. Every case must leave
 as many free sockets as it found; `NOTE sockets N` is the number at the start.
 
+The `race` cases release eight threads at once from a barrier when fewer
+places are left: with `socket` (200 rounds), with `accept` (60 rounds), and
+with sockets made and closed all the time while some fail (`race.crowded`).
+Exactly the places left may be taken, and all must be free again afterwards.
+Where sockets belong to threads, `race.own` checks that each has its full
+number while others are closed from elsewhere. Run them on a system with
+several processors.
+
 The first line is `MODE Shared` or `MODE PerThread`. Then come `STEP` before
 and `PASS` or `FAIL` after each case, and at the end `NETTHREADS PASS`
 (return code 0) or `NETTHREADS FAIL` (20).

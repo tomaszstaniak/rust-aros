@@ -58,11 +58,10 @@ void rs_selector_free(void *context) {
     struct rs_selector *s = context;
     if (!s) return;
     struct Task *owner = s->owner;
-    Forbid();
-    s->retired = 1;
-    Signal(owner, s->mask);
-    Permit();
-    /* Do not dereference s after Permit: the owner may already have reaped it. */
+    ULONG mask = s->mask;
+    /* s is the owner's from here on, who may reap it at once. */
+    __atomic_store_n(&s->retired, 1, __ATOMIC_RELEASE);
+    Signal(owner, mask);
     if (owner == FindTask(NULL)) rs_selector_reap();
 }
 static void rs_selector_shutdown(void) {

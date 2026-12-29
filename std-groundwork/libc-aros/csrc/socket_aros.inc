@@ -69,8 +69,24 @@ static int rs_net_key_made;
 #define RS_SOCKET_NUMBERS 4096
 struct rs_socket_set { unsigned long bits[RS_SOCKET_NUMBERS / (8 * sizeof(unsigned long))]; };
 #define RS_SET(s) ((fd_set *)(void *)(s).bits)
+/* live: taken. pending: no descriptor for the program, because the socket is
+ * still being made (RS_MAKING) or already being closed (RS_CLOSING). */
+#define RS_CLOSING 1
+#define RS_MAKING 2
 struct rs_socket_slot { struct rs_net *net; int raw; unsigned char live, pending, connecting; int fdflags, status, error; };
 static struct rs_socket_slot rs_socket_slots[RS_SOCKET_SLOTS];
+/* Guards the slots. Forbid() would not: on an SMP kernel it holds only the
+ * caller's own processor. Held for a few instructions, never across a call to
+ * the stack. Made ready before the program starts. */
+static struct SignalSemaphore rs_socket_lock;
+#define RS_SLOTS_LOCK() ObtainSemaphore(&rs_socket_lock)
+#define RS_SLOTS_UNLOCK() ReleaseSemaphore(&rs_socket_lock)
+static void rs_socket_drop(struct rs_socket_slot *slot)
+{
+    RS_SLOTS_LOCK();
+    *slot = (struct rs_socket_slot){0};
+    RS_SLOTS_UNLOCK();
+}
 static int rs_socket_tagged(int fd) { return fd >= RS_SOCKET_TAG; }
 
 /* The stack reports errors of a shared base through this hook, on the task
@@ -109,10 +125,10 @@ static struct Library *rs_net_open(LONG *error, int *shared)
 
 static void rs_socket_forget(struct rs_net *net)
 {
-    Forbid();
+    RS_SLOTS_LOCK();
     for (int i = 0; i < RS_SOCKET_SLOTS; i++)
         if (rs_socket_slots[i].net == net) rs_socket_slots[i] = (struct rs_socket_slot){0};
-    Permit();
+    RS_SLOTS_UNLOCK();
 }
 /* The calling thread ends: close the base it opened, and with it the sockets
  * it still has. */
@@ -176,12 +192,12 @@ static int rs_socket_drain(struct rs_net *net)
     net->pending = 0;
     for (int i = 0; i < RS_SOCKET_SLOTS; i++) {
         struct rs_socket_slot *slot = &rs_socket_slots[i];
-        Forbid();
-        int due = slot->net == net && slot->live && slot->pending;
-        Permit();
+        RS_SLOTS_LOCK();
+        int due = slot->net == net && slot->live && slot->pending == RS_CLOSING;
+        RS_SLOTS_UNLOCK();
         if (!due) continue;
         if (CloseSocket(slot->raw) < 0) { net->pending = 1; errno = net->error; return -1; }
-        Forbid(); *slot = (struct rs_socket_slot){0}; Permit();
+        rs_socket_drop(slot);
     }
     return 0;
 }
@@ -209,31 +225,47 @@ static struct rs_socket_slot *rs_socket_mine(int fd)
     if (!slot->net->shared && slot->net->owner != FindTask(NULL)) { errno = ENOTSUP; return NULL; }
     return rs_socket_drain(slot->net) < 0 ? NULL : slot;
 }
-/* Asked before the stack makes a socket: afterwards is too late on ABIv11,
- * and a connection refused by accept stays in the queue. */
-static int rs_socket_room(struct rs_net *net)
+/* A place for a new socket, taken before the stack is asked for one: several
+ * threads may want the last place, on ABIv11 a socket too many damages
+ * another, and a connection refused by accept has to stay in the queue. A
+ * thread waiting in accept has its place already, as on Linux. */
+static struct rs_socket_slot *rs_socket_place(struct rs_net *net)
 {
+    struct rs_socket_slot *place = NULL;
     int open = 0;
-    Forbid();
-    for (int i = 0; i < RS_SOCKET_SLOTS; i++) open += rs_socket_slots[i].live && rs_socket_slots[i].net == net;
-    Permit();
-    if (open < RS_SOCKETS) return 1;
-    errno = EMFILE;
-    return 0;
-}
-static int rs_socket_wrap(struct rs_net *net, int raw)
-{
-    struct Library *SocketBase = net->base;
-    if (raw < 0) return -1;
-    if (raw < RS_SOCKET_NUMBERS) {
-        int slot = 0;
-        Forbid();
-        while (slot < RS_SOCKET_SLOTS && rs_socket_slots[slot].live) slot++;
-        if (slot < RS_SOCKET_SLOTS) rs_socket_slots[slot] = (struct rs_socket_slot){.net = net, .raw = raw, .live = 1, .status = O_RDWR};
-        Permit();
-        if (slot < RS_SOCKET_SLOTS) return RS_SOCKET_TAG + slot;
+    RS_SLOTS_LOCK();
+    for (int i = 0; i < RS_SOCKET_SLOTS; i++) {
+        struct rs_socket_slot *slot = &rs_socket_slots[i];
+        if (!slot->live) { if (!place) place = slot; }
+        else if (slot->net == net) open++;
     }
-    CloseSocket(raw); errno = EMFILE; return -1;
+    if (open >= RS_SOCKETS) place = NULL;
+    if (place) *place = (struct rs_socket_slot){.net = net, .raw = -1, .live = 1, .pending = RS_MAKING, .status = O_RDWR};
+    RS_SLOTS_UNLOCK();
+    if (!place) errno = EMFILE;
+    return place;
+}
+static long rs_net_result(struct rs_net *net, long result);
+/* The stack's answer: the descriptor, or -1 and the place is free again. */
+static int rs_socket_made(struct rs_socket_slot *place, int raw)
+{
+    struct rs_net *net = place->net;
+    struct Library *SocketBase = net->base;
+    if (raw >= 0 && raw < RS_SOCKET_NUMBERS) {
+        RS_SLOTS_LOCK();
+        place->raw = raw;
+        place->pending = 0;
+        RS_SLOTS_UNLOCK();
+        return RS_SOCKET_TAG + (int)(place - rs_socket_slots);
+    }
+    if (raw >= 0) CloseSocket(raw);
+    int error = errno;
+    rs_socket_drop(place);
+    /* Last, as a cancelled thread does not come back from it. */
+    errno = error;
+    if (raw < 0) return rs_net_result(net, raw);
+    errno = EMFILE;
+    return -1;
 }
 
 /* A thread cancelled while it waits in the stack gets EINTR, which Rust
@@ -267,6 +299,7 @@ static long rs_net_result(struct rs_net *net, long result)
 
 static ULONG rs_open_sockets(void)
 {
+    InitSemaphore(&rs_socket_lock);
     rs_net_main.owner = FindTask(NULL);
     rs_net_key_made = pthread_key_create(&rs_net_key, rs_net_end) == 0;
     if ((rs_net_main.base = SocketBase = rs_net_open(&rs_net_main.error, &rs_net_main.shared)) == NULL)
@@ -296,7 +329,11 @@ ADD2EXIT(rs_close_sockets, -1);
     struct rs_net *net = slot->net; struct Library *SocketBase = net->base; int raw = slot->raw; \
     (void)SocketBase; (void)raw
 
-int rs_socket(int d, int t, int p) { NEEDSOCK; if (!rs_socket_room(net)) return -1; return rs_socket_wrap(net, rs_net_result(net, socket(d, t, p))); }
+int rs_socket(int d, int t, int p) {
+    NEEDSOCK;
+    struct rs_socket_slot *place = rs_socket_place(net);
+    return place ? rs_socket_made(place, socket(d, t, p)) : -1;
+}
 int rs_connect(int s, const struct sockaddr *a, socklen_t l) {
     SOCKET_FD(s);
     int rc = rs_net_result(net, connect(raw, (struct sockaddr *)a, l));
@@ -321,7 +358,11 @@ static int rs_connect_failed(struct rs_socket_slot *slot)
 }
 int rs_bind(int s, const struct sockaddr *a, socklen_t l) { SOCKET_FD(s); return rs_net_result(net, bind(raw, (struct sockaddr *)a, l)); }
 int rs_listen(int s, int b) { SOCKET_FD(s); return rs_net_result(net, listen(raw, b)); }
-int rs_accept(int s, struct sockaddr *a, socklen_t *l) { SOCKET_FD(s); if (!rs_socket_room(net)) return -1; return rs_socket_wrap(net, rs_net_result(net, accept(raw, a, l))); }
+int rs_accept(int s, struct sockaddr *a, socklen_t *l) {
+    SOCKET_FD(s);
+    struct rs_socket_slot *place = rs_socket_place(net);
+    return place ? rs_socket_made(place, accept(raw, a, l)) : -1;
+}
 long rs_send(int s, const void *b, size_t n, int f) { SOCKET_FD(s); return rs_net_result(net, send(raw, b, n, f)); }
 long rs_recv(int s, void *b, size_t n, int f) { SOCKET_FD(s); return rs_net_result(net, recv(raw, b, n, f)); }
 long rs_sendto(int s, const void *b, size_t n, int f, const struct sockaddr *a, socklen_t l) {
@@ -346,21 +387,27 @@ int rs_closesocket(int s)
 {
     struct rs_socket_slot *slot = rs_socket_slot(s);
     if (!slot) return -1;
-    struct rs_net *net = slot->net;
-    struct Library *SocketBase = net->base;
-    /* Unusable from here on; of two tasks closing it, one gets EBADF. */
-    Forbid();
-    int mine = slot->live && !slot->pending && slot->net == net;
-    if (mine) slot->pending = 1;
-    int here = net->shared || net->owner == FindTask(NULL);
-    if (mine && !here) net->pending = 1;
-    Permit();
+    struct rs_net *net = NULL;
+    int here = 0;
+    /* Unusable from here on; of two tasks closing it, one gets EBADF. The
+       base of another task is looked at under the lock only: that task may be
+       ending, and its sockets with it. */
+    RS_SLOTS_LOCK();
+    int mine = slot->live && !slot->pending;
+    if (mine) {
+        net = slot->net;
+        slot->pending = RS_CLOSING;
+        here = net->shared || net->owner == FindTask(NULL);
+        if (!here) net->pending = 1;
+    }
+    RS_SLOTS_UNLOCK();
     if (!mine) { errno = EBADF; return -1; }
     if (!here) return 0;
+    struct Library *SocketBase = net->base;
     int rc = rs_net_result(net, CloseSocket(slot->raw));
-    Forbid();
+    RS_SLOTS_LOCK();
     if (rc == 0) *slot = (struct rs_socket_slot){0}; else slot->pending = 0;
-    Permit();
+    RS_SLOTS_UNLOCK();
     return rc;
 }
 

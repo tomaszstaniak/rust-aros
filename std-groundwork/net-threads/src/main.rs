@@ -2,7 +2,8 @@
 //! See README.md for the options and the expected results per network stack.
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::{mpsc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{mpsc, Barrier, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -316,6 +317,217 @@ fn limit() -> Result<String, String> {
     Ok(format!("{} sockets, three times", counts[0]))
 }
 
+// The sockets of the program's own table, one level below `std`.
+unsafe extern "C" {
+    fn rs_socket(domain: i32, kind: i32, protocol: i32) -> i32;
+}
+fn descriptor(s: &impl std::os::fd::AsRawFd) -> i32 {
+    s.as_raw_fd()
+}
+
+const RACERS: usize = 8;
+
+/// `RACERS` threads run `f` at the same moment; what each returns.
+fn race<T: Send>(f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let (barrier, go) = (Barrier::new(RACERS), AtomicUsize::new(0));
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..RACERS)
+            .map(|i| {
+                let (barrier, go, f) = (&barrier, &go, &f);
+                scope.spawn(move || {
+                    barrier.wait();
+                    // The barrier wakes its threads one by one.
+                    go.fetch_add(1, SeqCst);
+                    let start = Instant::now();
+                    while go.load(SeqCst) < RACERS && start.elapsed() < Duration::from_millis(20) {
+                        std::hint::spin_loop();
+                    }
+                    f(i)
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    })
+}
+
+/// Open sockets until `left` more are possible.
+fn fill(left: usize) -> Vec<UdpSocket> {
+    let mut held: Vec<_> = std::iter::from_fn(|| UdpSocket::bind("127.0.0.1:0").ok()).take(4096).collect();
+    held.truncate(held.len().saturating_sub(left));
+    held
+}
+
+/// What came out of a race for `left` places: as many winners, each with a
+/// descriptor of its own that works, and EMFILE for the others.
+fn winners<T: std::os::fd::AsRawFd>(got: &[io::Result<T>], left: usize, others: &[UdpSocket], port: impl Fn(&T) -> io::Result<u16>) -> Result<(), String> {
+    let won: Vec<_> = got.iter().flatten().collect();
+    if let Some(e) = got.iter().filter_map(|r| r.as_ref().err()).find(|e| e.raw_os_error() != Some(24)) {
+        return Err(format!("refused with {e}"));
+    }
+    let mut numbers: Vec<_> = won.iter().map(|s| descriptor(*s)).chain(others.iter().map(descriptor)).collect();
+    let all = numbers.len();
+    numbers.sort();
+    numbers.dedup();
+    if numbers.len() != all {
+        return Err(format!("{} of {all} sockets share a descriptor", all - numbers.len()));
+    }
+    for s in &won {
+        port(s).map_err(|e| format!("a socket just made does not work: {}", text(e)))?;
+    }
+    if won.len() != left {
+        return Err(format!("{} sockets in {left} places", won.len()));
+    }
+    Ok(())
+}
+
+/// The last places, wanted by more threads than there are.
+fn last_places() -> Result<String, String> {
+    let all = free_sockets();
+    let (mut wrong, mut first) = (0, None);
+    const ROUNDS: usize = 200;
+    for round in 0..ROUNDS {
+        let left = round % 4;
+        let held = fill(left);
+        let got = race(|_| UdpSocket::bind("127.0.0.1:0"));
+        if let Err(e) = winners(&got, left, &held, |s| Ok(s.local_addr()?.port())) {
+            wrong += 1;
+            first.get_or_insert(format!("round {round}: {e}"));
+        }
+        drop((got, held));
+    }
+    let free = free_sockets();
+    match first {
+        Some(e) => Err(format!("{wrong} of {ROUNDS} rounds, {e}; {free} of {all} free afterwards")),
+        None if free != all => Err(format!("{free} of {all} free afterwards")),
+        None => Ok(format!("{ROUNDS} rounds")),
+    }
+}
+
+/// The same with accept: the connections that find no place wait on.
+fn last_accepts() -> Result<String, String> {
+    let (mut wrong, mut first) = (0, None);
+    const ROUNDS: usize = 60;
+    for round in 0..ROUNDS {
+        let left = round % 4;
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(text)?;
+        let addr = listener.local_addr().map_err(text)?;
+        let clients = (0..RACERS).map(|_| TcpStream::connect(addr)).collect::<io::Result<Vec<_>>>().map_err(text)?;
+        let mut held = fill(left);
+        let got = race(|_| listener.accept().map(|(s, _)| s));
+        let result = winners(&got, left, &held, |s| Ok(s.peer_addr()?.port()));
+        let mut served: Vec<_> = got.into_iter().flatten().collect();
+        // With room again every client is served, and by its own socket.
+        held.clear();
+        while served.len() < RACERS {
+            served.push(listener.accept().map_err(|e| format!("round {round}: a waiting connection was lost: {}", text(e)))?.0);
+        }
+        let mut answered = 0;
+        for s in &mut served {
+            let _ = s.write_all(&s.peer_addr().map_err(text)?.port().to_be_bytes());
+        }
+        for mut c in &clients {
+            let mut port = [0; 2];
+            c.set_read_timeout(Some(Duration::from_secs(5))).map_err(text)?;
+            answered += usize::from(c.read_exact(&mut port).is_ok() && u16::from_be_bytes(port) == c.local_addr().map_err(text)?.port());
+        }
+        let result = result.and(if answered == RACERS { Ok(()) } else { Err(format!("{answered} of {RACERS} clients served")) });
+        if let Err(e) = result {
+            wrong += 1;
+            first.get_or_insert(format!("round {round}: {e}"));
+        }
+    }
+    first.map_or(Ok(format!("{ROUNDS} rounds")), |e| Err(format!("{wrong} of {ROUNDS} rounds, {e}")))
+}
+
+/// Making, failing, accepting and closing at once, close to the limit. No
+/// more sockets than places at any time, and every place is back at the end.
+fn crowded(mode: Mode) -> Result<String, String> {
+    let limit = if cfg!(target_abi = "abiv1") { 64 } else { 32 };
+    let all = free_sockets();
+    let held = if mode == Mode::Shared { fill(6) } else { Vec::new() };
+    let base = limit - all + held.len();
+    let (open, most, failures) = (AtomicUsize::new(base), AtomicUsize::new(base), AtomicUsize::new(0));
+    let results = race(|i| {
+        let _filled = if mode == Mode::PerThread { fill(1) } else { Vec::new() };
+        for n in 0..300 {
+            if (n + i) % 5 == 0 {
+                // No such type of socket: the place must come back.
+                if unsafe { rs_socket(2, 99, 0) } >= 0 {
+                    return Err("a socket of type 99".to_string());
+                }
+                failures.fetch_add(1, SeqCst);
+                continue;
+            }
+            match UdpSocket::bind("127.0.0.1:0") {
+                Ok(s) => {
+                    // Counted after it is made and before it is closed, so
+                    // never more than there are.
+                    most.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
+                    s.local_addr().map_err(|e| format!("a socket just made does not work: {}", text(e)))?;
+                    open.fetch_sub(1, SeqCst);
+                }
+                Err(e) if e.raw_os_error() == Some(24) && mode == Mode::Shared => {}
+                Err(e) => return Err(text(e)),
+            }
+        }
+        Ok(())
+    });
+    results.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let most = most.into_inner();
+    if mode == Mode::Shared && most > limit {
+        return Err(format!("{most} sockets open at once"));
+    }
+    drop(held);
+    let free = free_sockets();
+    if free != all {
+        return Err(format!("{free} of {all} free afterwards"));
+    }
+    Ok(format!("at most {most} open, {} failures", failures.into_inner()))
+}
+
+/// Every thread has its own places, and one thread may close what another
+/// has made while that one makes more.
+fn own_places() -> Result<String, String> {
+    let counts = race(|_| free_sockets());
+    if counts.iter().any(|c| *c != 32) {
+        return Err(format!("{counts:?}"));
+    }
+    let (send, receive) = mpsc::channel::<UdpSocket>();
+    let closer = thread::spawn(move || receive.into_iter().map(drop).count());
+    let mut made = 0;
+    let start = Instant::now();
+    while made < 500 && start.elapsed() < Duration::from_secs(20) {
+        match UdpSocket::bind("127.0.0.1:0") {
+            Ok(s) => {
+                made += 1;
+                let _ = send.send(s);
+            }
+            Err(e) if e.raw_os_error() == Some(24) => thread::yield_now(),
+            Err(e) => return Err(text(e)),
+        }
+    }
+    drop(send);
+    let closed = closer.join().map_err(|_| "thread panicked")?;
+    // Threads that end while others still drop their sockets.
+    for _ in 0..40 {
+        let sockets = thread::spawn(|| fill(24)).join().map_err(|_| "thread panicked")?;
+        drop(sockets);
+        let (send, receive) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            for s in fill(24) {
+                let _ = send.send(s);
+            }
+        });
+        receive.into_iter().for_each(drop);
+        owner.join().map_err(|_| "thread panicked")?;
+    }
+    let free = free_sockets();
+    if made != 500 || closed != made || free != 32 {
+        return Err(format!("{made} made, {closed} closed elsewhere, {free} free afterwards"));
+    }
+    Ok(format!("32 in each of {RACERS} threads, {closed} closed elsewhere"))
+}
+
 /// Open files must not cost sockets. On mainline both get their numbers from
 /// one table of the whole system, so sockets come out above 63 here, where
 /// waiting for them needs larger sets than fd_set.
@@ -598,6 +810,13 @@ fn main() {
     r.case("limit.main", limit);
     r.case("limit.thread", || on_thread(limit));
     r.case("limit.beside_files", beside_files);
+    if mode == Mode::Shared {
+        r.case("race.socket", last_places);
+        r.case("race.accept", last_accepts);
+    } else {
+        r.case("race.own", own_places);
+    }
+    r.case("race.crowded", || crowded(mode));
     r.case("threads.churn", || churn(count, mode));
     if r.failed.is_empty() {
         say!("NETTHREADS PASS {} checks", r.passes);

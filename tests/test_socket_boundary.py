@@ -27,6 +27,7 @@ class SocketBoundary(unittest.TestCase):
         before = source.index("rs_socket_drain(struct rs_net *net)")
         start = source.rfind("static ", 0, before)
         drain = function(source, source[start:before] + "rs_socket_drain(struct rs_net *net)")
+        drop = function(source, "static void rs_socket_drop(")
         harness = r"""
 #include <assert.h>
 #include <errno.h>
@@ -37,15 +38,20 @@ struct rs_socket_slot { struct rs_net *net; int raw; unsigned char live, pending
 static struct rs_socket_slot rs_socket_slots[RS_SOCKET_SLOTS];
 static struct rs_net mine = {0, 1, EIO}, other;
 static int calls, fail = 1;
-static void Forbid(void) {}
-static void Permit(void) {}
+static int locked;
+#define RS_CLOSING 1
+#define RS_MAKING 2
+#define RS_SLOTS_LOCK() assert(!locked++)
+#define RS_SLOTS_UNLOCK() assert(!--locked)
 #define CloseSocket(fd) close_socket(SocketBase, fd)
-static int close_socket(struct Library *base, int fd) { (void)base; assert(fd == 7); calls++; return fail ? -1 : 0; }
-""" + drain + r"""
+static int close_socket(struct Library *base, int fd) { (void)base; assert(fd == 7 && !locked); calls++; return fail ? -1 : 0; }
+""" + drop + drain + r"""
 int main(void) {
-    rs_socket_slots[1] = (struct rs_socket_slot){&mine, 7, 1, 1};
+    rs_socket_slots[1] = (struct rs_socket_slot){&mine, 7, 1, RS_CLOSING};
     /* Another base's socket is not this task's to close. */
-    rs_socket_slots[2] = (struct rs_socket_slot){&other, 3, 1, 1};
+    rs_socket_slots[2] = (struct rs_socket_slot){&other, 3, 1, RS_CLOSING};
+    /* One still being made has no number to close. */
+    rs_socket_slots[3] = (struct rs_socket_slot){&mine, -1, 0, RS_MAKING};
     assert(rs_socket_drain(&mine) == -1 && errno == EIO);
     assert(calls == 1 && rs_socket_slots[1].live && rs_socket_slots[1].pending && mine.pending);
     fail = 0;
@@ -53,6 +59,7 @@ int main(void) {
     assert(calls == 2 && !rs_socket_slots[1].live && !mine.pending);
     assert(rs_socket_drain(&mine) == 0 && calls == 2);
     assert(rs_socket_slots[2].live && rs_socket_slots[2].pending);
+    assert(rs_socket_slots[3].pending == RS_MAKING && !locked);
 }
 """
         with tempfile.TemporaryDirectory(prefix="aros-socket-") as directory:

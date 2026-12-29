@@ -26,6 +26,10 @@ if the owner takes part. They are not used behind `std`'s back.
 
 Details:
 
+* The limit holds also when several threads ask for the last places at once,
+  by `socket` or `accept`. One without a place gets `EMFILE`, and a refused
+  connection stays in the queue. A thread waiting in `accept` holds the place
+  of the socket it will get.
 * Names are resolved with `gethostbyname` in a library base of the lookup's
   own, so lookups on several threads do not disturb each other. Answers are
   IPv4 addresses, all that the name has.
