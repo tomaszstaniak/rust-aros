@@ -62,12 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(format!("RAM:rust-net-fd-{}", std::process::id()));
     std::fs::write(&path, b"file namespace intact")?;
     let mut file = std::fs::File::open(&path)?;
-    // This old SDK declares F_DUPFD_CLOEXEC but its fcntl does not implement
-    // it. Keep that pre-existing std File::try_clone gap visible separately.
-    assert_eq!(file.try_clone().unwrap_err().raw_os_error(), Some(libc::EINVAL));
-    let duplicate = unsafe { libc::dup(file.as_raw_fd()) };
-    assert!(duplicate >= 0, "ordinary DOS dup failed");
-    let mut clone = unsafe { std::fs::File::from_raw_fd(duplicate) };
+    let mut clone = file.try_clone()?;
     let mut text = String::new();
     clone.read_to_string(&mut text)?;
     assert_eq!(text, "file namespace intact");
@@ -80,7 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = endpoint.port();
     std::thread::spawn(move || {
         let dns_error = TcpStream::connect(("localhost", port)).unwrap_err();
-        assert_eq!(dns_error.raw_os_error(), Some(libc::ENOTSUP));
+        // Names can be looked up on any thread. The system may not know this one.
+        assert_ne!(dns_error.raw_os_error(), Some(libc::ENOTSUP));
         let error = stream.read(&mut [0]).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ENOTSUP));
         // Drop on a foreign task queues the close. The next owner operation drains it.
